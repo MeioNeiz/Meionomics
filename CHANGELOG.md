@@ -1,5 +1,14 @@
 # Meionomics
 
+## 1.4.1
+
+- The shopping list buys a missing tool (Blacksmith Hammer) instead of making it when you
+  can't learn its recipe before the craft that needs it goes grey
+- Routes: a mat you hold is kept to sell only when that beats crafting a replacement,
+  counting the craft's time
+- Mats you hold never count at more than a vendor sells them for, so the route no longer
+  buys Weak Flux at the vendor while keeping yours to sell
+
 ## 1.4.0
 
 - Invest (Flips tab): say how much gold you'd put in a day and see what to buy or craft for

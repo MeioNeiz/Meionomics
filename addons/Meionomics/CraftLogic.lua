@@ -773,32 +773,39 @@ local function Shop(queue)
   end
   -- a tool none is held of (Runed Truesilver Rod): one made first, as an intermediate, or
   -- bought when that is cheaper (Blacksmith Hammer, 18c at a vendor: Engineering's only
-  -- hammer is the Gnomish Army Knife), as the route does
+  -- hammer is the Gnomish Army Knife), as the route does. Made only when its recipe is learnt
+  -- before the craft needing it goes grey, as in the route; else bought, unpriced if need be
+  -- (the Army Knife is a 250 recipe: for bolts at 40, with the hammer's vendor not seen yet,
+  -- the list bought its Thorium Widgets)
   local tooled = {}
   for id in pairs(queue) do
     local rec = C.Recipe(id)
     local cat = rec and rec.mats and C.MissingTool(rec)
     if cat and not tooled[cat] then
+      tooled[cat] = true
       local t = C.ToolRecipe(cat, rec.prof)
-      local e = t and R.Evaluate(t)
+      local learn = t and C.Bands(t)
+      local grey = select(4, C.Bands(rec))
+      local reach = t and (R.KnownHere(t) or learn and grey and learn < grey)
+      local e = reach and R.Evaluate(t)
       local makes = e and e.complete and e.cost
       if makes and not R.KnownHere(t) then
         local fee = C.LearnCost(t, select(6, C.Bands(t)))
         makes = fee and makes + fee
       end
+      local items = M.CraftTools[cat][2]
       local item, price
-      for _, it in ipairs(M.CraftTools[cat][2]) do
+      for _, it in ipairs(items) do
         local p = R.MatPrice(it)
         if p and (not price or p < price) then item, price = it, p end
       end
-      if item and not (makes and makes < price) then
-        tooled[cat] = true
+      if not reach or item and not (makes and makes < price) then
+        item = item or items[1]
         if not need[item] then
           need[item] = 1
           order[#order + 1] = item
         end
-      elseif t and not queue[t.id] then
-        tooled[cat] = true
+      elseif not queue[t.id] then
         Add(t, 1, true)
         crafts[t.id].tool = C.ToolName(cat)
       end

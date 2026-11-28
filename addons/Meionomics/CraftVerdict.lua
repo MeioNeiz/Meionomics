@@ -87,10 +87,14 @@ function V.Worth(itemID, n)
   return atAH * each + (n - atAH) * vendor, atAH
 end
 
--- using n of a held pile: the units that would have sold last
+-- using n of a held pile: the units that would have sold last, at no more than a vendor
+-- sells new ones for (an AH price above it is buyers who didn't walk to one: Weak Flux 1.66s
+-- on the AH, 1s at the vendor, so the route bought 18 and kept his 18 to sell)
 function V.HeldCost(itemID, pile, n)
   if n <= 0 then return 0 end
-  return V.Worth(itemID, pile) - V.Worth(itemID, pile - n)
+  local cost = V.Worth(itemID, pile) - V.Worth(itemID, pile - n)
+  local vendor = P.VendorBuy(itemID)
+  return vendor and math.min(cost, vendor * n) or cost
 end
 
 local function BuyPrice(id)

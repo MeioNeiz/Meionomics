@@ -194,8 +194,8 @@ local function Vendor(id) return P.VendorBuy(id) end
 
 local function BuyPrice(id)
   local p = R.MatPrice(id)
-  local _, each = C.CraftInstead(id)
-  if each and (not p or each < p) then return each, true end
+  local rec, each = C.CraftInstead(id)
+  if each and (not p or each < p) then return each, true, rec end
   return p
 end
 
@@ -224,8 +224,12 @@ end
 local function HeldUse(opts, id, need)
   local pile = C.Have(id).total
   local n = math.min(pile, need)
-  local buy = BuyPrice(id)
+  local buy, crafted, rec = BuyPrice(id)
   if opts.heldFree or not buy or n <= 0 then return n end
+  -- a crafted replacement costs its craft's time too, as every route craft does: without it
+  -- 46 held Copper Bolts were kept to sell for 27c more each than 34 crafted ones (a craft's
+  -- time at 90 is 9s)
+  if crafted then buy = buy + TimeCost(opts.rank or 0) / R.Made(rec) end
   local _, atAH = V.Worth(id, pile)
   local low = math.min(n, pile - atAH)
   local use = 0
@@ -724,7 +728,9 @@ local function Search(cands, rank, to, opts, want)
 end
 
 function Route.Plan(prof, rank, to, opts)
-  opts = opts or {}
+  local o = { rank = rank }
+  for k, v in pairs(opts or {}) do o[k] = v end
+  opts = o
   R.ResetCache()
   wipe(memo)
   local skipped = { unverified = 0, noSource = 0 }
