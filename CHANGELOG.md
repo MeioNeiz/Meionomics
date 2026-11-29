@@ -1,5 +1,12 @@
 # Meionomics
 
+## 1.5.1
+
+- Counts on alts and in your bank now also come from Meio Bags when Syndicator isn't
+  installed (Syndicator still comes first when it is); the Worth window says so
+- Route options > Fewer steps: a route with fewer recipes to learn and stock for, and fewer
+  trainer trips, for a little more gold (off by default)
+
 ## 1.5.0
 
 - Lock this route (Skill-up > Route options): the steps stay put as prices change, so the

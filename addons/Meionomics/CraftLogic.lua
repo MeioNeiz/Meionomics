@@ -380,7 +380,7 @@ function C.Have(itemID)
   return h
 end
 
--- AH purchases go to the mailbox, which Syndicator only counts once it's opened: until then
+-- AH purchases go to the mailbox, which the saved copy only counts once it's opened: until then
 -- they count as mail here. Gone when the mailbox opens, the bags grow by them, or in 2 days.
 local BOUGHT_KEEP = 2 * 86400
 local function Bought()
@@ -433,7 +433,7 @@ end)
 
 -- Whether items elsewhere count as held (queue, shopping list, routes, verdicts):
 -- craftUI.altMats false: this character's only; craftUI.altSkip[key]: that alt left out.
--- key: Syndicator's "Name-Realm"; nil asks about other characters at all.
+-- key: a Holdings key (Inventory.Others); nil asks about other characters at all.
 function C.UsesAlt(key)
   local s = M.db.craftUI
   if not s or s.altMats == false then return false end

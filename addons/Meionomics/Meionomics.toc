@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Meionomics
 ## Notes: Crafting profit, skill-up routes and item prices for WoW Forever. Uses TSM prices when installed. /meio craft
-## Version: 1.5.0
+## Version: 1.5.1
 ## Author: MeioNeiz
 ## X-Website: https://github.com/MeioNeiz/Meionomics
 ## X-License: MIT
@@ -14,6 +14,7 @@
 
 Core.lua
 Prices.lua
+Holdings.lua
 Inventory.lua
 Recipes.lua
 Tooltip.lua

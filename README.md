@@ -143,6 +143,7 @@ Use your addon manager (CurseForge, Wago), or unzip a
 [GitHub release](https://github.com/MeioNeiz/Meionomics/releases/latest) into
 `World of Warcraft\_forever_\Interface\AddOns` and restart WoW fully. Optional:
 [TradeSkillMaster](https://tradeskillmaster.com) and its desktop app for market prices,
+[Meio Bags](https://addons.wago.io/addons/meiobags) or
 [Syndicator](https://www.curseforge.com/wow/addons/syndicator) for counts on alts,
 [Questie](https://www.curseforge.com/wow/addons/questie) for pattern sources.
 

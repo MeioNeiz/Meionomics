@@ -306,9 +306,9 @@ end
 local function EmptyText(sum, isMe)
   local tab = state.tab
   if sum.missing then
-    if not (Syndicator and Syndicator.API) then
-      return "Only your bags and gear can be read without Syndicator (it comes with "
-        .. "Baganator). Install it to see your bank, mail and alts here."
+    if not M.Holdings.Kind() then
+      return "Only your bags and gear can be read without MeioBags or Syndicator. Install "
+        .. "either to see your bank and alts here."
     end
     return "Nothing recorded for this character yet: log in on them once."
   end
@@ -501,7 +501,7 @@ local function Create()
   frame.charMenu:HookScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetText("Character")
-    GameTooltip:AddLine("Any character Syndicator has seen, with all they own, gold included.",
+    GameTooltip:AddLine("Any character you have logged in on, with all they own, gold included.",
       1, 1, 1, true)
     GameTooltip:Show()
   end)
@@ -539,7 +539,7 @@ local function Create()
   frame:Hide()
 end
 
--- key: a Syndicator character key (W.Characters), nil for this character; tab: one of TABS;
+-- key: a Holdings character key (W.Characters), nil for this character; tab: one of TABS;
 -- near: a frame to open under (or over, without room), in its strata: AltView sits at DIALOG
 function UI.Show(key, tab, near)
   if not frame then Create() end

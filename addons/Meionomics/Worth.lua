@@ -1,14 +1,15 @@
 -- What a character's things are worth, by place (bags, bank, gear, mail, auctions), each item
 -- valued as the tooltip's Best line does (P.BestAction: safe AH price after the cut, vendor,
 -- disenchant or craft). This character's bags and gear come from the client live, the bank too
--- while it's open; the rest, and every alt, from Syndicator's saved copy.
+-- while it's open; the rest, and every alt, from the saved copy (Holdings.lua: Syndicator or
+-- MeioBags).
 --   W.Characters()          -> { { key, name, full, class, realm, money, me }... }
---   W.Find(name[, realm])   -> Syndicator key for a character name (AltView's), or nil
+--   W.Find(name[, realm])   -> Holdings key for a character name (AltView's), or nil
 --   W.Slots(key, place)     -> { { id, count, bound, link }... }, live (true/false), or nil
 --   W.Value(id, bound)      -> copper each or nil, act (nil: item data not loaded yet)
 --   W.Summary(key)          -> { [place] = { value, slots, count, unpriced }, items, money, total }
 local _, M = ...
-local P, R = M.Prices, M.Recipes
+local P, R, H = M.Prices, M.Recipes, M.Holdings
 local W = {}
 M.Worth = W
 
@@ -18,21 +19,12 @@ local ME = "me"
 local MEMO_SECONDS = 30
 
 local function Secret(v) return issecretvalue ~= nil and issecretvalue(v) end
-local function Api() return Syndicator and Syndicator.API end
-local function AllChars() return type(SYNDICATOR_DATA) == "table" and SYNDICATOR_DATA.Characters end
 
 ------------------------------------------------------------------------------ Characters
--- with regional names Syndicator keys "First Surname-PvP"; its GetCurrentCharacter is nil until
--- its bag cache is up, so match the name too (as Inventory.lua does)
+-- the saved copy's entry for this character, if it has one yet
 local function MyKey()
-  local api, chars = Api(), AllChars()
-  if not (api and chars) then return nil end
-  local key = api.GetCurrentCharacter and api.GetCurrentCharacter()
-  if key and chars[key] then return key end
-  local first = UnitName("player")
-  for k, c in pairs(chars) do
-    local name = c.details and c.details.character
-    if name and (name == first or name:match("^(%S+)") == first) then return k end
+  for _, c in ipairs(H.Characters()) do
+    if c.me then return c.key end
   end
 end
 
@@ -47,13 +39,12 @@ function W.IsMe(key)
 end
 
 function W.Characters()
-  local out, mine, chars = {}, MyKey(), AllChars()
-  for k, c in pairs(chars or {}) do
-    local d = c.details or {}
-    local hidden = d.show and d.show.inventory == false
-    if not hidden or k == mine then
-      out[#out + 1] = { key = k, full = d.character or k, name = (d.character or k):match("^(%S+)"),
-        class = d.className, realm = d.realmNormalized, money = c.money, me = k == mine }
+  local out, mine = {}, nil
+  for _, c in ipairs(H.Characters()) do
+    if c.me then mine = c.key end
+    if not c.hidden or c.me then
+      out[#out + 1] = { key = c.key, full = c.full, name = c.name, class = c.class,
+        realm = c.realm, money = c.money, me = c.me }
     end
   end
   if not mine then
@@ -67,7 +58,8 @@ function W.Characters()
   return out
 end
 
--- AltView knows "Name" and the realm's display name; Syndicator "Name Surname" and the ruleset
+-- AltView knows "Name" and the realm's display name; Syndicator "Name Surname" and the
+-- ruleset, MeioBags "Name" and the display name
 function W.Find(name, realm)
   if not name then return nil end
   name = name:lower()
@@ -75,7 +67,7 @@ function W.Find(name, realm)
   local hit
   for _, c in ipairs(W.Characters()) do
     if c.name and c.name:lower() == name then
-      if not want or (c.realm and c.realm:lower() == want) then return c.key end
+      if not want or (c.realm and c.realm:gsub("%s", ""):lower() == want) then return c.key end
       hit = hit or c.key
     end
   end
@@ -153,23 +145,6 @@ local function LiveGear()
   return out
 end
 
-local function Saved(list, out, nested)
-  for _, entry in pairs(list or {}) do
-    if nested then
-      Saved(entry.slots or entry, out)
-    elseif type(entry) == "table" and entry.itemID then
-      out[#out + 1] = { id = entry.itemID, count = entry.itemCount or 1,
-        bound = entry.isBound or false, link = entry.itemLink }
-    end
-  end
-  return out
-end
-
-local function SavedBagSlots(c, out)
-  local info = c.containerInfo and c.containerInfo.bags
-  return Saved(info, out)
-end
-
 function W.Slots(key, place)
   local k, isMe = Resolve(key)
   if isMe and place == "bags" then return LiveBags(), true end
@@ -180,20 +155,9 @@ function W.Slots(key, place)
     Containers(BankIDs(), out)
     if #out > 0 then return out, true end
   end
-  local c = AllChars() and AllChars()[k]
-  if not c then return nil end
-  local out = {}
-  if place == "bags" then
-    Saved(c.bags, out, true)
-    SavedBagSlots(c, out)
-  elseif place == "bank" then
-    Saved(c.bank, out, true)
-    Saved(c.bankTabs, out, true)
-  elseif place == "equipped" then
-    Saved(c.equipped, out)
-  elseif place == "mail" or place == "auctions" then
-    Saved(c[place], out)
-  end
+  if k == ME then return nil end
+  local out = H.Items(k, place)
+  if not out then return nil end
   return out, false
 end
 
@@ -252,8 +216,15 @@ function W.Summary(key)
       s.items, s.unpriced = s.items + p.value, s.unpriced + p.unpriced
     end
   end
-  local c = AllChars() and AllChars()[k]
-  s.money = (k == ME or k == MyKey()) and GetMoney() or (c and c.money) or 0
+  local money
+  if k == ME or k == MyKey() then
+    money = GetMoney()
+  else
+    for _, c in ipairs(H.Characters()) do
+      if c.key == k then money = c.money end
+    end
+  end
+  s.money = money or 0
   s.total = s.items + s.money
   sums[k] = s
   return s

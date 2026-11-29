@@ -9,6 +9,8 @@
 --   opts.max         the training cap, for a rank not his (what-if); else his own
 --   opts.heldFree    held materials cost nothing (already paid for), so the route spends them
 --   opts.others      Route.Reserved's: held units other routes need cost what buying costs
+--   opts.fewSteps    a step more must save FEW_STEPS more (fewer recipes to learn and stock,
+--                    fewer trainer trips), for a route closer to a guide's
 --   opts.lock        { { id, from, to } } in order (Route.LockSteps): a locked route keeps
 --                    these steps (cut to the rank) and is only costed at today's prices; a
 --                    step that can't be used now and any rank past the last are solved anew
@@ -62,6 +64,13 @@ local searchScale = 1
 -- routes that earn (Alchemy 1-300 resale 346g vs 166g). Alone it chases outputs whose guessed
 -- value Cost doesn't confirm (LW 1-300 resale 6.6g worse), so both run and Effort picks
 local searchProfit = false
+-- a step more is a recipe more to learn and stock for: what the search must gain to add one
+-- (Effort). Fewer steps (opts.fewSteps): 5g, and Solve adds solveStep to each step's fee.
+-- Not searched at 5g without the option: it found cheaper routes (Tailoring 1-300 resale
+-- 128.50g in 12 steps against 136.08g in 21) but doubled planning time and beat My mats'
+-- held crafts (Enchanting 156: 1 step on held mats instead of 5)
+local STEP_EFFORT, FEW_STEPS = 10000, 50000
+local stepEffort, solveStep = STEP_EFFORT, 0
 local function TimeCost(k) return math.max(EFFORT_MIN, EFFORT_PER_RANK * k) end
 local function CraftEffort(k) return TimeCost(k) * searchScale end
 
@@ -111,9 +120,11 @@ local slice
 local function Breathe()
   if not (slice and debugprofilestop() - slice > SLICE_MS) then return end
   -- a plan made meanwhile (scenarios, FromHeld) leaves these at their defaults
-  local scale, profit = searchScale, searchProfit
+  local scale, profit, step, bias = searchScale, searchProfit, stepEffort, solveStep
+  -- tooltips and other plans run meanwhile: the plain step cost for them
+  stepEffort, solveStep = STEP_EFFORT, 0
   coroutine.yield()
-  searchScale, searchProfit = scale, profit
+  searchScale, searchProfit, stepEffort, solveStep = scale, profit, step, bias
 end
 
 function Route.Start(prof, rank, to, opts)
@@ -126,6 +137,7 @@ function Route.Start(prof, rank, to, opts)
     slice = nil
     if not ok then
       job.err, job.done = tostring(res) .. "\n" .. (debugstack(co) or ""), true
+      stepEffort, solveStep = STEP_EFFORT, 0
     elseif coroutine.status(co) == "dead" then
       job.plan, job.done = res, true
     end
@@ -333,7 +345,8 @@ local function Solve(cands, from, to, price, value, paid)
     local net = CraftCost(c, price, value)
     if net then
       st[i] = { c = c, net = searchProfit and net or math.max(net, 0), q = 0,
-        top = math.min(c.grey, to), fee = (paid and paid[c] and 0 or c.fee) + c.setup }
+        top = math.min(c.grey, to), fee = (paid and paid[c] and 0 or c.fee) + c.setup
+          + solveStep }
     end
   end
   for s = to - 1, from, -1 do
@@ -515,12 +528,10 @@ local function Steps(cands, from, to, price, value, pins, paid)
   return steps
 end
 
--- a step more is a recipe more to learn and stock for: what the search must gain to add one.
 -- What every pick (Best, Improve, Plan) minimises; picking passes by net alone threw away
 -- routes with far fewer crafts for a few copper
-local STEP_EFFORT = 10000
 local function Effort(p)
-  local e = p.net + #p.steps * STEP_EFFORT
+  local e = p.net + #p.steps * stepEffort
   for _, st in ipairs(p.steps) do
     e = e + (st.crafts or 0) * CraftEffort((st.from + st.to) / 2)
   end
@@ -727,26 +738,37 @@ function Route.Effort(plan, cost, x, y)
   local e = 0
   for k = x, y - 1 do e = e + (cost.at[k] or 0) + (cost.n[k] or 0) * CraftEffort(k) end
   for _, st in ipairs(plan.steps) do
-    if st.from >= x and st.from < y then e = e + STEP_EFFORT end
+    if st.from >= x and st.from < y then e = e + stepEffort end
   end
   return e
 end
 
 local function Search(cands, rank, to, opts, want)
   local plan, pin
-  for _, mode in ipairs({ false, true }) do for _, scale in ipairs(SEARCH_SCALES) do
-    searchScale, searchProfit = scale, mode
-    local p = want and Best(cands, rank, to, opts, { want })
-    local pn = p and want
-    if not p then p = Best(cands, rank, to, opts) end
-    if p then p = Improve(p, cands, rank, to, opts) end
-    searchScale, searchProfit = 1, false
-    if p and (not plan or Effort(p) < Effort(plan)) then plan, pin = p, pn end
+  local biases = { opts.fewSteps and FEW_STEPS or 0 }
+  for _, bias in ipairs(biases) do for _, mode in ipairs({ false, true }) do
+    for _, scale in ipairs(SEARCH_SCALES) do
+      searchScale, searchProfit, solveStep = scale, mode, bias
+      local p = want and Best(cands, rank, to, opts, { want })
+      local pn = p and want
+      if not p then p = Best(cands, rank, to, opts) end
+      if p then p = Improve(p, cands, rank, to, opts) end
+      searchScale, searchProfit, solveStep = 1, false, 0
+      if p and (not plan or Effort(p) < Effort(plan)) then plan, pin = p, pn end
+    end
   end end
   return plan, pin
 end
 
+local Plan
 function Route.Plan(prof, rank, to, opts)
+  stepEffort = opts and opts.fewSteps and FEW_STEPS or STEP_EFFORT
+  local plan = Plan(prof, rank, to, opts)
+  stepEffort, solveStep = STEP_EFFORT, 0
+  return plan
+end
+
+function Plan(prof, rank, to, opts)
   local o = { rank = rank }
   for k, v in pairs(opts or {}) do o[k] = v end
   opts = o

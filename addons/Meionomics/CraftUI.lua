@@ -1166,7 +1166,9 @@ end
 -- useHeld: the route starts with what held mats level (C.Route.FromHeld), then plans the rest.
 -- Off: one route, held mats at what they'd sell for, so it sells them when levelling with
 -- something else costs less
-local ROUTE_DEFAULT = { on = false, resale = true, confirmedOnly = false, useHeld = false }
+-- fewSteps: a step more must save more (C.Route opts.fewSteps), for fewer recipes and trips
+local ROUTE_DEFAULT = { on = false, resale = true, confirmedOnly = false, useHeld = false,
+  fewSteps = false }
 do
 local ROUTE_KEEP, ROUTE_MAX, ROUTE_ALTS = 120, 300, 5
 local routes = {}   -- key -> { at, plan }
@@ -1276,7 +1278,7 @@ local function RoutePlan(prof, rank, to, pick)
   if lock then pick = nil end
   local base = table.concat({ prof, rank, to, tostring(r.resale), tostring(r.confirmedOnly),
     pick and ("%d@%d-%d"):format(pick.id, pick.from, pick.to) or "", tostring(max),
-    lock and ("lock" .. lock.at) or "" }, ":")
+    lock and ("lock" .. lock.at) or "", tostring(r.fewSteps) }, ":")
   local key = base .. ":" .. C.Route.OthersVersion()
   local now = GetTime()
   local c = routes[key]
@@ -1290,7 +1292,7 @@ local function RoutePlan(prof, rank, to, pick)
   if job and job.key == key then return prev, not prev end
   local j = { key = key, run = C.Route.Start(prof, rank, to,
     { resale = r.resale, unverified = not r.confirmedOnly, pin = pick, max = max,
-      others = Others(prof), lock = lock and lock.steps }) }
+      others = Others(prof), lock = lock and lock.steps, fewSteps = r.fewSteps }) }
   -- a small one is done in its first slice: no "planning" flash
   if j.run.Step() then
     Planned(j)
@@ -1307,7 +1309,7 @@ local function HeldPlan(prof, rank, to, against)
   local r = state.route
   local max = whatIf and select(2, RankOf(prof))
   local key = table.concat({ "held", prof, rank, to, tostring(r.confirmedOnly), tostring(max),
-    C.Route.OthersVersion() }, ":")
+    C.Route.OthersVersion(), tostring(r.fewSteps) }, ":")
   local now = GetTime()
   local c = routes[key]
   if c and now - c.at < ROUTE_KEEP then return c.plan end
@@ -3994,6 +3996,11 @@ local function CreateRouteBar()
         state.route.useHeld = not state.route.useHeld
         UI.Refresh()
       end)
+    root:CreateCheckbox("Fewer steps", function() return state.route.fewSteps end,
+      function()
+        state.route.fewSteps = not state.route.fewSteps
+        UI.Refresh()
+      end)
     local prof = CurrentProfession()
     if prof and not whatIf then
       root:CreateCheckbox("Lock this route", function() return UI.RouteLock(prof) ~= nil end,
@@ -4046,7 +4053,8 @@ local function CreateRouteBar()
     "Use my mats first, off: the cheapest route, your mats (bags, bank, mail, alts) costed at"
       .. " what they'd sell for after the AH cut, so it sells them when levelling with something"
       .. " else costs less. On: what your mats level comes first, counted free (scarce ones"
-      .. " rationed), then the route. Lock this route: its steps stay as prices change, costed"
+      .. " rationed), then the route. Fewer steps: fewer recipes to learn and stock for, a"
+      .. " little dearer. Lock this route: its steps stay as prices change, costed"
       .. " at today's prices, until you reach its target or unlock it. " .. UI.CHANCE_HELP })
   Help(queue, function(self)
     if not self:IsEnabled() then
