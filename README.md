@@ -110,7 +110,7 @@ what to buy and craft](docs/soon.png)
 ## Settings
 
 Esc > Options > AddOns > Meionomics. Key bindings: craft next, craft one, open the panel,
-post the next Sell row.
+post the next Sell row. New extras start off.
 
 ## Slash commands
 
