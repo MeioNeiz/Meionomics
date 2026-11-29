@@ -353,10 +353,31 @@ function P.Best(itemID, tsmString, ...)
   end
 end
 
--- How well an item sells: { perDay, rate, listed, auctions, age, from, clearDays }, nil with
--- no data at all. Sales (perDay, rate = share of listings that sell) are region figures from
--- TSM or its app data: our GetAll scans can't tell a sale from an expiry or cancel (replicate
--- rows carry no auction IDs), so realm sales would need our own mail/sale tracking.
+-- Without region sales (no TSM or app data, or none for the item): this realm's sold a day,
+-- guessed from our scans. A.Turnover counts units leaving the AH, cancels and expiries too;
+-- against TSM's region sales x 0.2 (CraftVerdict REALM_SHARE) on 1,398 watched items, 28 Nov,
+-- it ran 14x at the median (log correlation 0.92), so it's scaled to about 1/20: under TSM's
+-- figure for most items. Needs a day of scan gaps and the item up on 2 days. nil: no guess.
+P.SCAN_SALES = 0.05
+P.SELLS_GUESS = 0.2 -- guessed realm sold/day under this: treated as not selling
+-- "sells ~1.5/day here (guess)" or "none sold here (guess)"
+function P.GuessText(day)
+  if day < 0.05 then return "none sold here (guess)" end
+  return "sells ~" .. M.Count(day) .. "/day here (guess)"
+end
+
+function P.ScanSales(itemID)
+  if not M.Auction then return nil end
+  local day, _, upDays = M.Auction.Turnover(Id(itemID))
+  if not (day and upDays >= 2) then return nil end
+  return day * P.SCAN_SALES
+end
+
+-- How well an item sells: { perDay, rate, guessDay, listed, auctions, age, from, clearDays },
+-- nil with no data at all. Sales (perDay, rate = share of listings that sell) are region
+-- figures from TSM or its app data: our GetAll scans can't tell a sale from an expiry or
+-- cancel (replicate rows carry no auction IDs). guessDay (P.ScanSales, this realm's) only
+-- without perDay.
 -- Listings are this realm's: our last scan while fresh, or (without TSM) while newer than the
 -- app data (listed = quantity, from "scan", age), else TSM's auction count (listed = auctions,
 -- from = P.Source()). t: when the count was taken, if known.
@@ -365,6 +386,7 @@ local LISTED_FRESH = 6 * 3600
 function P.SellRate(itemID)
   if not itemID then return nil end
   local s = { perDay = P.Get(itemID, "soldPerDay"), rate = P.Get(itemID, "saleRate") }
+  if not s.perDay then s.guessDay = P.ScanSales(itemID) end
   local A, now = M.Auction, M.Now()
   local scan = A and A.ScanTime()
   local own = A and A.Get(itemID)
@@ -383,7 +405,7 @@ function P.SellRate(itemID)
       s.t = AppTime(SOURCES.numAuctions[2])
     end
   end
-  if not (s.perDay or s.rate or s.listed) then return nil end
+  if not (s.perDay or s.rate or s.guessDay or s.listed) then return nil end
   if s.listed and s.perDay and s.perDay > 0 then s.clearDays = s.listed / s.perDay end
   return s
 end
@@ -409,6 +431,9 @@ end
 function P.Sells(itemID)
   local s = P.SellRate(itemID)
   local ok = s and (s.perDay or 0) >= P.SELLS_PER_DAY and (s.rate or 1) >= P.SELLS_RATE
+  if s and not s.perDay and s.guessDay then
+    ok = s.guessDay >= P.SELLS_GUESS and (s.rate or 1) >= P.SELLS_RATE
+  end
   return ok and true or false, s
 end
 
@@ -698,6 +723,7 @@ P.EVIDENCE_AGING = 86400
 --   min, market, regionMarket, regionSale     prices as P.Get gives them (before the cut)
 --   listed, auctions, sellers, from           this realm's listings now (P.SellRate)
 --   perDay, rate                              region sales
+--   guessDay                                  this realm's, from our scans (no perDay)
 --   scanAge, realmAge, regionAge              seconds: our scan of it, TSM's app data
 --   spread = min / market - 1, realmVsRegion = market / regionMarket - 1
 --   vsSale = market / regionSale - 1
@@ -713,6 +739,7 @@ function P.Evidence(itemID)
     regionMarket = P.Get(itemID, "regionMarket"), regionSale = P.Get(itemID, "regionSale") }
   local s = P.SellRate(itemID) or {}
   e.listed, e.auctions, e.from, e.perDay, e.rate = s.listed, s.auctions, s.from, s.perDay, s.rate
+  e.guessDay = s.guessDay
   local now = M.Now()
   local own = M.Auction and M.Auction.Get(itemID)
   if own and own.t then e.scanAge = now - own.t end
@@ -736,7 +763,13 @@ function P.Evidence(itemID)
   local function Spread(text) low[#low + 1] = text spreadLow = spreadLow + 1 end
   local function Pct(f) return ("%d%%"):format(math.floor(math.abs(f) * 100 + 0.5)) end
   if not (e.min or e.market) then low[#low + 1] = "region price only" end
-  if not e.perDay then
+  if not e.perDay and e.guessDay then
+    if e.guessDay < P.SELLS_GUESS then
+      low[#low + 1] = P.GuessText(e.guessDay)
+    else
+      medium[#medium + 1] = "sales guessed from scans"
+    end
+  elseif not e.perDay then
     low[#low + 1] = "no sales data"
   elseif e.perDay < P.SELLS_PER_DAY then
     low[#low + 1] = "sells " .. M.Count(e.perDay) .. "/day in region"
@@ -817,8 +850,10 @@ M.commands.sells = function(rest)
   if not s then return M.Print("no sales or listing data for item " .. id) end
   local function Pct(r) return r and ("%d%%"):format(math.floor(r * 100 + 0.5)) or "-" end
   local age = s.age and (" %dm ago"):format(math.floor(s.age / 60)) or ""
-  M.Print(("%s: %s/day, sells %s | %s up (%s%s) | clears in %s days"):format(rest,
-    M.Count(s.perDay), Pct(s.rate), s.listed or "-", s.from or "no listings data", age,
+  local day = s.perDay and (M.Count(s.perDay) .. "/day")
+    or s.guessDay and ("~" .. M.Count(s.guessDay) .. "/day here (guess)") or "-/day"
+  M.Print(("%s: %s, sells %s | %s up (%s%s) | clears in %s days"):format(rest,
+    day, Pct(s.rate), s.listed or "-", s.from or "no listings data", age,
     s.clearDays and M.Count(s.clearDays) or "-"))
 end
 

@@ -1,6 +1,7 @@
 -- One plain verdict per recipe, with the realistic numbers behind it: the Profit, Skill-up and
 -- Route views and the recipe tooltip share these.
 -- Sales here: the region's sold/day x REALM_SHARE, or his own recent sales when higher.
+-- Without region sales, this realm's guessed from our scans (P.ScanSales; guess set).
 -- Internal only: text shows measured region sales and what is up here. What sells within a week goes at the AH value (after the cut), the rest to a
 -- vendor.
 -- Held materials (bags, bank, mail; not alts) cost what selling them would bring: the last units of the
@@ -58,7 +59,8 @@ function R.ResetCache()
 end
 
 -- { day (sold here per day), s (P.SellRate), own (his sales a day, P.OwnPerDay), bound,
---   clear (days for what is up here to sell) }
+--   clear (days for what is up here to sell), guess (day is P.ScanSales'), none (no sales
+--   data at all: day 0 isn't "won't sell") }
 -- A crowded AH doesn't cut his share: he lists at the cheapest rival (R.SellValue) and buyers
 -- take the cheapest. Scaling by it put White Bandit Mask at 0.19/day; he sold 5/day.
 function V.Sales(itemID)
@@ -69,9 +71,13 @@ function V.Sales(itemID)
   else
     local s = P.SellRate(itemID)
     local day = s and s.perDay and s.perDay * REALM_SHARE or 0
-    local clear = s and s.listed and day > 0 and s.listed / day or nil
+    local guess = s and not s.perDay and s.guessDay
+    if guess then day = guess end
     local own = P.OwnPerDay(itemID)
-    v = { day = math.max(day, own or 0), s = s, own = own, clear = clear }
+    day = math.max(day, own or 0)
+    local clear = s and s.listed and day > 0 and s.listed / day or nil
+    v = { day = day, s = s, own = own, clear = clear, guess = guess and day == guess or nil,
+      none = not (s and (s.perDay or guess)) and not own or nil }
   end
   sales[itemID] = v
   return v
@@ -192,6 +198,9 @@ local function SellsText(s)
   if not s then return nil end
   if s.bound then return "vendor only" end
   local day = s.s and s.s.perDay
+  if not day and s.guess then
+    return P.GuessText(s.day)
+  end
   if not day then return "no region sales data" end
   if day >= 1 then return ("sells %s/day in region"):format(M.Count(day)) end
   local week = day * WEEK
@@ -199,14 +208,21 @@ local function SellsText(s)
   return "sells under 1 a week in region"
 end
 
+-- days for what is up to sell: at region sales, or at the guess from our scans
+local function ClearDays(s)
+  if s.guess then return s.clear end
+  return s.s and s.s.clearDays
+end
+
 -- "147 up, about 9 days of region sales"
 local function CrowdText(s)
   local up = s.s and s.s.listed
   if not up then return nil end
-  local days = s.s.clearDays
+  local days = ClearDays(s)
   days = days and math.max(1, math.floor(days + 0.5))
-  return ("%d up%s"):format(up, days and (", about %s of region sales"):format(
-    Plural(days, "day")) or "")
+  local of = s.guess and "of sales here (guess)" or "of region sales"
+  return ("%d up%s"):format(up, days and (", about %s %s"):format(Plural(days, "day"), of)
+    or "")
 end
 
 local function MatsText(m)
@@ -259,7 +275,7 @@ end
 local function CrowdNote(s)
   local up = s.s and s.s.listed
   if not up then return nil end
-  local days = s.s.clearDays
+  local days = ClearDays(s)
   return days and ("%d up, ~%s"):format(up, Plural(math.max(1, math.floor(days + 0.5)), "day"))
     or (up .. " up")
 end

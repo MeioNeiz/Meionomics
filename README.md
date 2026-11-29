@@ -30,6 +30,9 @@ with crafts, learning cost and cost per point, and the materials to buy](docs/ro
 
 Hover the summary for what the route costs and what selling the crafts brings back.
 
+Bought the mats? Route options > Lock this route keeps its steps while prices move, so the
+plan you shopped for stays the plan; costs still show today's prices.
+
 ![The route's breakdown: materials to buy 104g, learning 4g 36s, crafts sold 120g, a net
 gain of 10g 66s](docs/route-cost.png)
 

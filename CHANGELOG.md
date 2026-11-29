@@ -1,5 +1,24 @@
 # Meionomics
 
+## 1.5.0
+
+- Lock this route (Skill-up > Route options): the steps stay put as prices change, so the
+  route you bought mats for doesn't recalculate under you; costs follow today's prices, a
+  step you can no longer use is planned again, and it unlocks itself at its target
+- Without TSM: sold a day on this realm is guessed from your own AH scans (after a day or
+  two of them) and shown as "~N/day here (guess)" in routes, flips, tooltips and Best way
+  to sell; with no data at all it says "no sales data" instead of "won't sell"
+- Without TSM: the first full AH scan replans routes at once, and before any scan the route
+  says to open the auction house
+- Queue enough to finish (Skill-up > Route options): the average as before, or enough crafts
+  that the route finishes 85, 95 or 99% of the time, or your own figure
+- Queue tab: Route to... queues the cheapest route from your skill to the one you type;
+  Ctrl+Shift-click a craft to queue enough of it to reach a skill
+- The queue no longer waits on a recipe you haven't learnt yet when the crafts after it get
+  you there; a note says what to learn to finish
+- Route "Other recipes" are listed cheapest first, and their hover says how much of the
+  saving rests on the crafts selling
+
 ## 1.4.1
 
 - The shopping list buys a missing tool (Blacksmith Hammer) instead of making it when you

@@ -8,8 +8,8 @@
 --   profession at any skill, learnt or not, from every recipe in the client data.
 -- Character (profession menu): an alt's professions and known recipes (R.SetViewer), as at its
 --   last login. Not saved; the Queue tab, a profession window or hiding the panel ends it.
--- Rows: left-click queues 1 (Shift 10), right-click removes; Ctrl-click types a count. Each
--- click shows what it did (row flash, queue badge, Queue tab count, footer line).
+-- Rows: left-click queues 1 (Shift 10), right-click removes; Ctrl-click types a count,
+-- Ctrl+Shift-click a skill to craft it to. Each click shows what it did (row flash, queue badge, Queue tab count, footer line).
 -- Hover: the short recipe ledger, the full one on Shift (as item tooltips).
 -- Queue: "Craft next" crafts the next step in one batch, intermediates first; enchants one
 --   cast per press, all on one item it picks (C.EnchantTarget). Headers sort.
@@ -76,6 +76,12 @@ local function ProfitAged(p, e)
   return Profit(p)
 end
 local function Plural(n, word) return ("%d %s%s"):format(n, word, n == 1 and "" or "s") end
+
+-- Queue enough to finish (route options): nil = the average, else a chance 0-1
+local CHANCES = { 0.85, 0.95, 0.99 }
+local function ChanceText(chance)
+  return chance and ("%d%% sure"):format(math.floor(chance * 100 + 0.5)) or "average"
+end
 -- an item the client hasn't cached yet: asked for, the panel redrawn when it arrives
 local naming = {}
 local function ItemName(id)
@@ -304,6 +310,13 @@ local function RecipeName(x)
   return Hex(c, name or ("recipe " .. x.rec.id))
 end
 
+-- the Profit view's /day: region sales, else "~N" dimmed, this realm's guessed from scans
+local function SoldDay(s)
+  if not s or s.bound then return nil end
+  if s.s and s.s.perDay then return s.s.perDay, M.Count(s.s.perDay) end
+  if s.guess then return s.day, Hex(DIM, "~" .. (s.day < 0.05 and "0" or M.Count(s.day))) end
+end
+
 local function Have(x)
   if x.bags > 0 then return Hex(GOOD, x.bags) end
   if x.all > 0 then return Hex(ACCENT, x.all) end
@@ -385,14 +398,16 @@ function UI.Find(rec, link)
   UI.Say("Wowhead link for " .. (rec.name or "?") .. ": Ctrl+C to copy")
 end
 
--- left adds 1 (Shift 10), right removes; Ctrl types a count; Alt finds it (AH or Wowhead),
--- Shift+Alt always Wowhead
+-- left adds 1 (Shift 10), right removes; Ctrl types a count, Ctrl+Shift a skill to craft it
+-- to; Alt finds it (AH or Wowhead), Shift+Alt always Wowhead
 -- count: what a plain click queues, else 1 (Shift: 10)
 local function QueueClick(rec, count)
   return function(button, row)
     if IsAltKeyDown() then return UI.Find(rec, IsShiftKeyDown()) end
     if AltShown() then return end
-    if IsControlKeyDown() then return EditCount(row, rec) end
+    if IsControlKeyDown() then
+      return (IsShiftKeyDown() and UI.EditUntil or EditCount)(row, rec)
+    end
     local n = count or IsShiftKeyDown() and 10 or 1
     local before = C.Queue()[rec.id] or 0
     C.Enqueue(rec, button == "RightButton" and -n or n)
@@ -544,12 +559,12 @@ local function HeldTop(list)
           or Hex(BAD, ("buy %d %s"):format(buy, ItemName(m[1])))
       end
     end
-    local day = x.sales and not x.sales.bound and x.sales.s and x.sales.s.perDay
+    local _, day = SoldDay(x.sales)
     top[#top + 1] = { icon = x.rec.icon, name = RecipeName(x), x = x, recID = x.rec.id,
       held = true,
       sub = Hex(DIM, "uses " .. table.concat(uses, ", ")),
       cells = { Hex(GOOD, "Craft " .. s.crafts), Profit(s.gain / s.crafts),
-        day and M.Count(day) or Hex(DIM, "-"), Profit(s.gain), Have(x) },
+        day or Hex(DIM, "-"), Profit(s.gain), Have(x) },
       tip = function(tt)
         RecipeTip(x)(tt)
         tt:AddLine(" ")
@@ -572,7 +587,8 @@ VIEWS.profit = {
     { "Recipe", 136, "name", name = true, tip = "Under the name: why, or where to learn it" },
     { "Each", 62, "each", tip = "Profit on one craft, after the 5% AH cut",
       more = "Materials at today's prices. Dimmed with ~: prices older than a day" },
-    { "/day (region)", 74, "day", tip = "How many sell a day across the region (TSM)" },
+    { "/day (region)", 74, "day", tip = "How many sell a day across the region (TSM)",
+      more = "Dimmed with ~: no TSM sales data, this realm's guessed from your AH scans" },
     { "Week", 62, "week", tip = "Expected profit over a week, as fast as it sells" },
     { "Have", 38, "all", tip = "Crafts your materials cover",
       more = "Green: from bags now. Gold: with bank, mail and alts" } },
@@ -585,12 +601,12 @@ VIEWS.profit = {
     out.top = not (whatIf or R.Viewer()) and HeldTop(judged) or nil
     for _, x in ipairs(judged) do
       local each = x.real and x.real.each
-      local s = x.sales
+      local day, dayText = SoldDay(x.sales)
       out[#out + 1] = { icon = x.rec.icon, name = RecipeName(x), sub = Sub(x), x = x,
         recID = x.rec.id, sort = { name = x.rec.name or "", each = each,
-          day = s and s.s and s.s.perDay, week = x.v.week, all = x.all },
+          day = day, week = x.v.week, all = x.all },
         cells = { VerdictCell(x), x.rec.out and ProfitAged(each, x.e) or Hex(DIM, "-"),
-          s and not s.bound and s.s and s.s.perDay and M.Count(s.s.perDay) or Hex(DIM, "-"),
+          dayText or Hex(DIM, "-"),
           x.v.week and Profit(x.v.week) or Hex(DIM, "-"), Have(x) },
         tip = RecipeTip(x), click = QueueClick(x.rec) }
     end
@@ -786,6 +802,22 @@ VIEWS.queue = {
         name = name .. points,
         cells = { s.n, can, "", "", StepState(s) },
         tip = StepTip(s), click = s.queued and QueueClick(s.rec) or nil }
+    end
+    -- unlearnt steps never hold the rest (C.NextCraft), so say what finishing the queue takes
+    local learn = {}
+    for _, s in ipairs(out.steps) do
+      if not s.known then
+        local at = C.Bands(s.rec)
+        local short = at and at > (C.Rank(s.rec.prof) or 0)
+        learn[#learn + 1] = (s.rec.name or "?")
+          .. (short and Hex(DIM, (" (at %d)"):format(at)) or "")
+      end
+    end
+    if learn[1] then
+      local more = #learn > 2 and Hex(DIM, (", +%d more"):format(#learn - 2)) or ""
+      for i = #learn, 3, -1 do learn[i] = nil end
+      out[#out + 1] = { note = true, name = Hex(ACCENT, "Learn to finish the queue: ")
+        .. table.concat(learn, ", ") .. more }
     end
     if #out.steps == 0 then
       local function Note(text) out[#out + 1] = { note = true, name = text } end
@@ -1139,16 +1171,59 @@ do
 local ROUTE_KEEP, ROUTE_MAX, ROUTE_ALTS = 120, 300, 5
 local routes = {}   -- key -> { at, plan }
 local job          -- the plan being made a slice a frame: { key, run = C.Route.Start's }
-R.OnUpdate(function()
+local function ForgetRoutes()
   wipe(routes)
   job = nil
-end)
+end
+R.OnUpdate(ForgetRoutes)
+-- a full scan reprices everything: without TSM, a route planned before the first scan had no
+-- prices and would stay empty for ROUTE_KEEP
+UI.ForgetRoutes = ForgetRoutes
 -- prof -> { id, from, to, target }: a step's recipe picked by hand (Shift-click), kept until
 -- the rank passes it or the target changes; not saved
 local picks = {}
 
+-- Lock this route (route options): the steps shown are kept per character and profession
+-- (state.route.locks[key] = { to, at, steps = C.Route.LockSteps' }) and only costed again as
+-- prices change; gone once the rank reaches its target. Not in what-if
+local function LockKey(prof) return (R.Viewer() or R.Me() or "?") .. ":" .. prof end
+local function RouteLock(prof, rank)
+  local l = not whatIf and state.route.locks[LockKey(prof)]
+  if not l then return nil end
+  if rank and rank >= l.to then
+    state.route.locks[LockKey(prof)] = nil
+    return nil
+  end
+  return l
+end
+UI.RouteLock = RouteLock
+function UI.Unlock(prof)
+  if not whatIf then state.route.locks[LockKey(prof)] = nil end
+end
+
+function UI.ToggleLock()
+  local prof = CurrentProfession()
+  if not prof or whatIf then return end
+  local key = LockKey(prof)
+  if state.route.locks[key] then
+    state.route.locks[key] = nil
+    UI.Say(Hex(DIM, "Route unlocked: planned afresh at today's prices"))
+    return UI.Refresh()
+  end
+  local plans, to = UI.ShownPlans(), built and built.list and built.list.to
+  local steps = C.Route.LockSteps(plans)
+  if #steps == 0 or not to then
+    return UI.Say(Hex(DIM, "No route to lock yet"))
+  end
+  state.route.locks[key] = { to = to, at = time(), steps = steps }
+  UI.Say(Hex(GOOD, ("Route locked: %s to %d"):format(Plural(#steps, "step"), to)))
+  UI.Refresh()
+end
+
 -- the typed target per profession while above his rank, else the cap (or the next one)
 local function RouteTarget(prof, rank, max)
+  local lock = RouteLock(prof, rank)
+  if lock then return lock.to end
   local to = state.route.to[prof]
   if not (to and to > rank) then to = C.Route.DefaultTarget(rank, max) end
   to = to and math.min(to, ROUTE_MAX)
@@ -1197,8 +1272,11 @@ end
 local function RoutePlan(prof, rank, to, pick)
   local r = state.route
   local max = whatIf and select(2, RankOf(prof))
+  local lock = RouteLock(prof, rank)
+  if lock then pick = nil end
   local base = table.concat({ prof, rank, to, tostring(r.resale), tostring(r.confirmedOnly),
-    pick and ("%d@%d-%d"):format(pick.id, pick.from, pick.to) or "", tostring(max) }, ":")
+    pick and ("%d@%d-%d"):format(pick.id, pick.from, pick.to) or "", tostring(max),
+    lock and ("lock" .. lock.at) or "" }, ":")
   local key = base .. ":" .. C.Route.OthersVersion()
   local now = GetTime()
   local c = routes[key]
@@ -1212,7 +1290,7 @@ local function RoutePlan(prof, rank, to, pick)
   if job and job.key == key then return prev, not prev end
   local j = { key = key, run = C.Route.Start(prof, rank, to,
     { resale = r.resale, unverified = not r.confirmedOnly, pin = pick, max = max,
-      others = Others(prof) }) }
+      others = Others(prof), lock = lock and lock.steps }) }
   -- a small one is done in its first slice: no "planning" flash
   if j.run.Step() then
     Planned(j)
@@ -1239,6 +1317,26 @@ local function HeldPlan(prof, rank, to, against)
   routes[key] = c
   return c.plan
 end
+
+-- what Queue route queues for prof from rank to to, as Skill-up shows it: { held plan when
+-- Use my mats first finds one, the route on from there }; nil and true while planning
+function UI.RoutePlans(prof, rank, to)
+  local plans = {}
+  if state.route.useHeld and not RouteLock(prof, rank) then
+    local base, planning = RoutePlan(prof, rank, to)
+    if planning then return nil, true end
+    local held = HeldPlan(prof, rank, to, base or false)
+    if held and #held.steps > 0 then
+      plans[1], rank = held, held.reach
+      if rank >= to then return plans end
+    end
+  end
+  local plan, planning = RoutePlan(prof, rank, to, RoutePick(prof, rank, to))
+  if planning then return nil, true end
+  if plan and #plan.steps > 0 then plans[#plans + 1] = plan end
+  return plans
+end
+UI.RouteTarget = RouteTarget
 
 local function Earns(net)
   if net <= 0 then return Hex(GOOD, "+" .. M.Money(-net)) end
@@ -1270,6 +1368,20 @@ local function SkippedTip(tt, plan)
     tt:AddLine(Hex(DIM, ("%s left out: pattern not available or never seen")
       :format(Plural(s.noSource, "recipe"))), nil, nil, nil, true)
   end
+end
+
+local function LockRow(lock)
+  return { note = true, name = Hex(ACCENT, "Locked route") .. Hex(DIM, (" since %s · steps stay"
+    .. " as prices change · click: unlock"):format(date("%d %b %H:%M", lock.at))),
+    click = UI.ToggleLock,
+    tip = function(tt)
+      tt:AddLine(("Locked route to %d"):format(lock.to))
+      tt:AddLine(Hex(DIM, "The steps stay as they were when you locked it, so mats you bought"
+        .. " for it stay in the plan; costs below are today's prices. A step whose recipe"
+        .. " can't be used now is planned anew"), nil, nil, nil, true)
+      tt:AddLine(Hex(DIM, ("Unlocks itself at %d. Click this row, or untick Lock this route in"
+        .. " Route options, to plan afresh"):format(lock.to)), nil, nil, nil, true)
+    end }
 end
 
 -- cheapest: the route without the pick, when there is one
@@ -1370,8 +1482,12 @@ end
 local function Sells(o)
   if not o then return nil end
   if o.bound then return Hex(DIM, o.de and "bound: disenchant" or "bound: vendor") end
-  if (o.day or 0) <= 0 then return Hex(DIM, o.de and "won't sell: disenchant" or "won't sell") end
-  return Hex(DIM, "sells ~" .. M.Count(o.day) .. "/day")
+  if o.none then return Hex(DIM, o.de and "no sales data: disenchant" or "no sales data") end
+  local guess = o.guess and " (guess)" or ""
+  if (o.day or 0) <= 0 then
+    return Hex(DIM, (o.de and "won't sell: disenchant" or "won't sell") .. guess)
+  end
+  return Hex(DIM, "sells ~" .. M.Count(o.day) .. "/day" .. guess)
 end
 
 -- "Star Belt 195-200, ~9 crafts": the alternative and what it takes over its points
@@ -1424,6 +1540,11 @@ local function RouteStepTip(st, plan)
     Pair(tt, "Net", Earns(st.net))
     local o = st.c.rec.out and plan.outputs[st.c.rec.out]
     local used = o and o.used or 0
+    -- crafts later steps use need no buyer
+    if plan.resale and used == 0 and st.value >= 1 then
+      tt:AddLine(Hex(DIM, ("If none sell: %s"):format(M.Money(st.net + st.value))), nil, nil,
+        nil, true)
+    end
     if used > 0 then
       tt:AddLine(Hex(DIM, ("%s of %s go into later steps"):format(M.Count(used),
         M.Count(o.made))), nil, nil, nil, true)
@@ -1474,7 +1595,13 @@ local function PlanAlts(plan, st)
   plan.altCache = plan.altCache or {}
   local alts = plan.altCache[st]
   if not alts then
+    -- the best by effort (time counted), then shown by their Cost column so the list reads
+    -- top down: by effort, Costs jumped about and mixed ranges looked unordered
     alts = C.Route.Alternatives(plan, st, ROUTE_ALTS_OPEN)
+    table.sort(alts, function(x, y)
+      if math.abs(x.delta - y.delta) >= 1 then return x.delta < y.delta end
+      return x.crafts < y.crafts
+    end)
     plan.altCache[st] = alts
   end
   return alts
@@ -1499,9 +1626,12 @@ local function AltToggleRow(st, plan)
       .. "Other recipes"), cells = { "", "", "", "", "" },
     tip = function(tt)
       tt:AddLine(("Instead of %s, %d-%d"):format(st.c.rec.name or st.c.rec.id, st.from, st.to))
-      tt:AddLine(Hex(DIM, "Best first, counting the time extra crafts take, so not strictly by"
-        .. " Cost. Cost is the whole stretch with that recipe: one that goes green early does"
-        .. " its points, then this step's recipe the rest."), nil, nil, nil, true)
+      tt:AddLine(Hex(DIM, ("Cheapest first. Cost is the whole %d-%d either way: a recipe"
+        .. " with a shorter range does its points, then %s the rest. Per point is over all"
+        .. " %d points."):format(st.from, st.to, st.c.rec.name or "this step's recipe",
+        st.to - st.from)), nil, nil, nil, true)
+      tt:AddLine(Hex(DIM, "The route also counts crafting time, so one with fewer crafts can"
+        .. " beat a slightly cheaper one"), nil, nil, nil, true)
       tt:AddLine(Hex(DIM, "Click a recipe to use it"), nil, nil, nil, true)
     end,
     click = function()
@@ -1539,6 +1669,13 @@ local function AltRow(a, st, plan)
         st.from, st.to)))
       Pair(tt, AltName(a), AltVersus(a))
       OwnMats(tt, a)
+      if (a.sold or 0) >= 1 then
+        -- how much of its Cost rests on selling: a slow seller's saving may not come
+        local day = C.Value.Sales(c.rec.out).day
+        Pair(tt, "Its crafts sold", Hex(GOOD, M.Money(a.sold)))
+        tt:AddLine(Hex(DIM, ("If none sell, %s more (sells ~%s/day here)"):format(
+          M.Money(a.sold), M.Count(day))), nil, nil, nil, true)
+      end
       if inRoute then
         tt:AddLine(Hex(DIM, ("The route learns it anyway (its %d step), so no fee here"):format(
           inRoute)), nil, nil, nil, true)
@@ -1770,7 +1907,8 @@ VIEWS.route = {
     end
     -- what held mats level first (while cheaper than the route), then the route on from there
     local held
-    if state.route.useHeld then
+    local lock = RouteLock(prof, rank)
+    if state.route.useHeld and not lock then
       local base, planning = RoutePlan(prof, rank, to)
       if planning then
         Note(Hex(DIM, ("Planning the route to %d..."):format(to)))
@@ -1812,9 +1950,25 @@ VIEWS.route = {
       return out
     end
     if pick and not plan.pin then picks[prof] = nil end
+    if lock and not plan.locked then
+      -- none of its recipes can be used now (unlearnt, pattern gone): a plain route instead
+      state.route.locks[LockKey(prof)] = nil
+      Note(Hex(BAD, "Lock dropped: none of its recipes can be used now"))
+    elseif lock then
+      out[#out + 1] = LockRow(lock)
+    end
     out.plan = plan
     out[#out + 1] = RouteSummary(plan, plan.pin and RoutePlan(prof, rank, to))
-    if plan.stuck then
+    if plan.stuck and not M.Prices.Source() then
+      out[#out + 1] = { note = true, name = Hex(BAD,
+        "No AH prices yet: open the auction house once to scan it"),
+        tip = function(tt)
+          tt:AddLine("No route without prices")
+          tt:AddLine(Hex(DIM, "Meionomics scans the whole auction house when you open it (at"
+            .. " most every 15 min); TSM's prices are used instead when it is installed"),
+            nil, nil, nil, true)
+        end }
+    elseif plan.stuck then
       out[#out + 1] = { note = true, name = Hex(BAD,
         ("Stops at %d: no recipe you can get goes further"):format(plan.reach)),
         tip = function(tt)
@@ -2616,7 +2770,13 @@ local function Blocker(steps, shop)
     end
   end
   for _, s in ipairs(steps) do
-    if not s.known then return "Learn " .. (s.rec.name or "?") .. " first" end
+    if not s.known then
+      local at = C.Bands(s.rec)
+      if at and at > (C.Rank(s.rec.prof) or 0) then
+        return ("%s: learnt at %s %d"):format(s.rec.name or "?", s.rec.prof, at)
+      end
+      return "Learn " .. (s.rec.name or "?") .. " first"
+    end
     if s.noTarget then return "No item takes " .. EnchantName(s.rec) end
     local tool = C.MissingTool(s.rec, true)
     if tool then return ("Needs a %s in your bags"):format(C.ToolName(tool)) end
@@ -2831,6 +2991,72 @@ function EditCount(row, rec)
   box:Show()
   box:SetFocus()
   box:HighlightText()
+end
+
+do
+-- n of rec queued to take it from your skill (or where it's learnt) to to, stopping there:
+-- the expected crafts, or enough that often at the route options' chance
+local function QueueUntil(rec, to)
+  local rank = C.Rank(rec.prof)
+  local learn, yellow, _, grey, ups = C.Bands(rec)
+  if not (rank and grey) then
+    return UI.Say(Hex(DIM, ("No skill-up colours known for %s"):format(rec.name or "?")))
+  end
+  local c = { learn = learn or 1, yellow = yellow, grey = grey, ups = ups or 1 }
+  local from = math.max(rank, c.learn)
+  local capped = to > grey
+  to = math.min(to, grey)
+  if to <= from then
+    return UI.Say(Hex(DIM, ("%s gives no points past %d"):format(rec.name or "?", from)))
+  end
+  local chance = state.route.chance
+  local n = math.ceil((C.Route.ExpectedCrafts(c, from, to) or 0) - 1e-6)
+  if chance then n = math.max(n, C.Route.CraftsFor(c, from, to, chance) or n) end
+  local before = C.Queue()[rec.id] or 0
+  C.Enqueue(rec, -before)
+  C.Enqueue(rec, n, to)
+  UI.QueueChanged()
+  UI.Queued(rec, before)
+  UI.Say(("%s %s"):format(Hex(GOOD, ("Queued %d %s"):format(n, rec.name or "?")),
+    Hex(DIM, ("for %s %d to %d, %s%s"):format(rec.prof, from, to, ChanceText(chance),
+      capped and " (grey there)" or ""))))
+end
+
+function UI.EditUntil(row, rec)
+  local box = frame.untilBox
+  if not box then
+    box = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+    box:SetSize(36, 18)
+    box:SetNumeric(true)
+    box:SetMaxLetters(3)
+    box:SetAutoFocus(false)
+    box:SetScript("OnEnterPressed", function(self)
+      local to = tonumber(self:GetText())
+      self:Hide()
+      if to then QueueUntil(self.rec, to) end
+    end)
+    box:SetScript("OnEscapePressed", function(self) self:Hide() end)
+    box:SetScript("OnEditFocusLost", function(self) self:Hide() end)
+    box.label = box:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    box.label:SetPoint("RIGHT", box, "LEFT", -8, 0)
+    box.label:SetText("to skill")
+    Help(box, { "Craft until skill", "Type a skill: Enter queues enough to get there, Esc"
+      .. " cancels", "Craft next stops at it. The average count, or enough that often as set"
+      .. " in Skill-up > Route options" })
+    frame.untilBox = box
+  end
+  box.rec = rec
+  box:ClearAllPoints()
+  box:SetPoint("RIGHT", row, "LEFT", ColWidth(VIEWS.queue, VIEWS.queue.columns[1]) + 40, 0)
+  local rank = C.Rank(rec.prof) or 0
+  local _, _, green = C.Bands(rec)
+  local stop = C.QueueStop(rec.id)
+  box:SetText(tostring(stop and stop > rank and stop or green and green > rank and green
+    or rank + 1))
+  box:Show()
+  box:SetFocus()
+  box:HighlightText()
+end
 end
 
 ------------------------------------------------------------------------------ Frame
@@ -3202,6 +3428,13 @@ function UI.Refresh()
   for _, w in ipairs(frame.routeBar) do w:SetShown(route) end
   frame.routeOpts:GenerateMenu()
   frame.routeQueue:SetEnabled(not R.Viewer())
+  local routeTo = queue and not R.Viewer()
+  frame.routeToButton:SetShown(routeTo)
+  if routeTo then
+    frame.status:SetPoint("BOTTOMRIGHT", frame.routeToButton, "BOTTOMLEFT", -6, 4)
+  else
+    frame.status:SetPoint("BOTTOMRIGHT", -22, 8)
+  end
   frame.profMenu:SetShown(not (queue or find or flips))
   frame.profMenu:SetWidth(route and 110 or skill and 100 or 130)
   frame.profMenu:ClearAllPoints()
@@ -3546,23 +3779,15 @@ end
 
 local SavePlace   -- Docking, below
 
--- replaces the queue (an old route left in it mixed two plans); Shift adds to it. With your
--- mats' steps first when shown
-local function QueueRoute()
-  if AltShown() then return end
-  local list = built and built.list
-  local plans = {}
-  for _, key in ipairs({ "heldPlan", "plan" }) do
-    local p = list and list[key]
-    if p and #p.steps > 0 then plans[#plans + 1] = p end
-  end
+do
+-- the plans into the queue, replacing it (an old route left in it mixed two plans) unless add
+local function EnqueuePlans(plans, add)
   if #plans == 0 then return UI.Say(Hex(DIM, "No route to queue")) end
-  local add = IsShiftKeyDown()
   local dropped = add and 0 or C.QueueCount()
   if not add then C.ClearQueue() end
   local before, nSteps = C.QueueCount(), 0
   for _, plan in ipairs(plans) do
-    C.Route.Enqueue(plan)
+    C.Route.Enqueue(plan, state.route.chance)
     nSteps = nSteps + #plan.steps
     for _, st in ipairs(plan.steps) do FlashRow(st.c.rec.id, "add") end
   end
@@ -3572,9 +3797,175 @@ local function QueueRoute()
   if SOUNDKIT then PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON) end
   local rest = add and ("%d in the queue"):format(C.QueueCount())
     or dropped > 0 and ("replaced %s"):format(Plural(dropped, "queued craft")) or nil
+  local sure = state.route.chance and (", " .. ChanceText(state.route.chance)) or ""
   UI.Say(("%s %s"):format(Hex(GOOD, ("Queued the route: %d crafts"):format(added)),
-    Hex(DIM, ("in %s%s"):format(Plural(nSteps, "step"), rest and (" (" .. rest .. ")")
-      or ""))))
+    Hex(DIM, ("in %s%s%s"):format(Plural(nSteps, "step"), sure,
+      rest and (" (" .. rest .. ")") or ""))))
+end
+
+-- the route Skill-up shows, with your mats' steps first when shown
+local function ShownPlans()
+  local list, plans = built and built.list, {}
+  for _, key in ipairs({ "heldPlan", "plan" }) do
+    local p = list and list[key]
+    if p and #p.steps > 0 then plans[#plans + 1] = p end
+  end
+  return plans
+end
+
+UI.ShownPlans = ShownPlans
+
+-- Shift adds to the queue instead of replacing it
+function UI.QueueRoute()
+  if AltShown() then return end
+  EnqueuePlans(ShownPlans(), IsShiftKeyDown())
+end
+
+-- the Queue tab's Route to: plans prof's route to to (a slice a frame), then queues it
+local routeWait
+function UI.QueueRouteTo(prof, to, add)
+  if AltShown() then return end
+  local rank, max = RankOf(prof)
+  if not (rank and to and to > rank) then
+    return UI.Say(Hex(DIM, ("Type a skill above %d"):format(rank or 0)))
+  end
+  state.route.to[prof] = to
+  to = UI.RouteTarget(prof, rank, max)
+  if not to then
+    return UI.Say(Hex(DIM, ("Nothing to plan: %d is as far as it goes"):format(rank)))
+  end
+  local plans, planning = UI.RoutePlans(prof, rank, to)
+  local wait = { prof = prof, to = to, add = add }
+  routeWait = wait
+  if planning then
+    UI.Say(Hex(DIM, ("Planning the %s route to %d..."):format(prof, to)))
+    return C_Timer.After(0.2, function()
+      if routeWait == wait then UI.QueueRouteTo(prof, to, add) end
+    end)
+  end
+  routeWait = nil
+  EnqueuePlans(plans, add)
+end
+
+function UI.SetChance(chance)
+  state.route.chance = chance
+  UI.Refresh()
+end
+
+local function ChanceBox(dialog)
+  return dialog.GetEditBox and dialog:GetEditBox() or dialog.editBox
+end
+local function TypedChance(box)
+  local n = tonumber(box:GetText())
+  if n then UI.SetChance(math.max(51, math.min(99, math.floor(n))) / 100) end
+end
+local CHANCE_POPUP = {
+  text = "Queue enough to finish the route how often? (%%, 51 to 99)",
+  button1 = OKAY,
+  button2 = CANCEL,
+  hasEditBox = 1,
+  OnShow = function(dialog)
+    local box = ChanceBox(dialog)
+    box:SetNumeric(true)
+    box:SetMaxLetters(2)
+    box:SetText(tostring(math.floor((state.route.chance or 0.9) * 100 + 0.5)))
+    box:HighlightText()
+    box:SetFocus()
+  end,
+  OnAccept = function(dialog) TypedChance(ChanceBox(dialog)) end,
+  EditBoxOnEnterPressed = function(box)
+    TypedChance(box)
+    box:GetParent():Hide()
+  end,
+  EditBoxOnEscapePressed = function(box) box:GetParent():Hide() end,
+  timeout = 0,
+  whileDead = true,
+  hideOnEscape = true,
+}
+
+-- the route's crafts as queued at the chosen chance, and on average
+function UI.QueueCounts(plans)
+  local n, avg = 0, 0
+  for _, plan in ipairs(plans) do
+    n = n + select(2, C.Route.Counts(plan, state.route.chance))
+    avg = avg + select(2, C.Route.Counts(plan))
+  end
+  return n, avg
+end
+
+UI.CHANCE_HELP = "Queue enough to finish: average queues each step's expected crafts, so"
+  .. " about half the time a few more are needed. 85/95/99% sure (or your own) queues, and"
+  .. " the shopping list buys, enough to finish the whole route that often. Craft next still"
+  .. " stops at each step's end and takes the rest off the queue; their mats stay in your bags"
+
+-- the Queue tab's route: the open profession, else the queue's first craft's, else the panel's
+local function RouteToProf()
+  local open = OpenProfession()
+  if open then return open end
+  local steps = built and built.list and built.list.steps
+  return steps and steps[1] and steps[1].rec.prof or CurrentProfession()
+end
+
+local function RouteToBox(dialog)
+  return dialog.GetEditBox and dialog:GetEditBox() or dialog.editBox
+end
+local function RouteToTyped(box, prof)
+  UI.QueueRouteTo(prof, tonumber(box:GetText()), IsShiftKeyDown())
+end
+local ROUTE_TO_POPUP = {
+  text = "Queue the %s route from %d to skill:\n(Enter replaces the queue, Shift-Enter adds)",
+  button1 = OKAY,
+  button2 = CANCEL,
+  hasEditBox = 1,
+  OnShow = function(dialog, prof)
+    local box = RouteToBox(dialog)
+    box:SetNumeric(true)
+    box:SetMaxLetters(3)
+    local rank, max = RankOf(prof)
+    box:SetText(tostring(rank and UI.RouteTarget(prof, rank, max) or ""))
+    box:HighlightText()
+    box:SetFocus()
+  end,
+  OnAccept = function(dialog, prof) RouteToTyped(RouteToBox(dialog), prof) end,
+  EditBoxOnEnterPressed = function(box, prof)
+    RouteToTyped(box, prof)
+    box:GetParent():Hide()
+  end,
+  EditBoxOnEscapePressed = function(box) box:GetParent():Hide() end,
+  timeout = 0,
+  whileDead = true,
+  hideOnEscape = true,
+}
+
+function UI.AskRouteTo()
+  local prof = RouteToProf()
+  local rank = prof and RankOf(prof)
+  if not rank then return UI.Say(Hex(DIM, "No profession to plan a route for")) end
+  StaticPopupDialogs.MEIONOMICS_ROUTE_TO = ROUTE_TO_POPUP
+  StaticPopup_Show("MEIONOMICS_ROUTE_TO", prof, rank, prof)
+end
+
+function UI.CreateRouteTo()
+  local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+  b:SetSize(84, 20)
+  b:SetPoint("BOTTOMRIGHT", -22, 4)
+  b:SetText("Route to...")
+  b:SetScript("OnClick", UI.AskRouteTo)
+  Help(b, function()
+    local prof = RouteToProf()
+    return { "Route to", ("Queues the cheapest %s route from your skill to the one you type,"
+      .. " as Skill-up > Route does (its options apply: queue enough to finish %s)")
+      :format(prof or "skill-up", ChanceText(state.route.chance)),
+      "One recipe instead: Ctrl+Shift-click a craft to queue enough of it to reach a skill" }
+  end)
+  b:Hide()
+  frame.routeToButton = b
+end
+
+function UI.AskChance()
+  StaticPopupDialogs.MEIONOMICS_CHANCE = CHANCE_POPUP
+  StaticPopup_Show("MEIONOMICS_CHANCE")
+end
 end
 
 -- Route mode's controls, right to left: Queue route, options, target box (the mode menu
@@ -3584,7 +3975,7 @@ local function CreateRouteBar()
   queue:SetSize(88, 22)
   queue:SetPoint("TOPRIGHT", -10, -31)
   queue:SetText("Queue route")
-  queue:SetScript("OnClick", QueueRoute)
+  queue:SetScript("OnClick", UI.QueueRoute)
   local opts = Dropdown(96, function(_, root)
     for _, o in ipairs({ { true, "Sell crafts" }, { false, "Materials only" } }) do
       root:CreateRadio(o[2], function() return state.route.resale == o[1] end, function()
@@ -3603,6 +3994,23 @@ local function CreateRouteBar()
         state.route.useHeld = not state.route.useHeld
         UI.Refresh()
       end)
+    local prof = CurrentProfession()
+    if prof and not whatIf then
+      root:CreateCheckbox("Lock this route", function() return UI.RouteLock(prof) ~= nil end,
+        UI.ToggleLock)
+    end
+    root:CreateDivider()
+    root:CreateTitle("Queue enough to finish")
+    root:CreateRadio("Average", function() return not state.route.chance end,
+      function() UI.SetChance(nil) end)
+    local custom = state.route.chance
+    for _, chance in ipairs(CHANCES) do
+      if custom == chance then custom = nil end
+      root:CreateRadio(ChanceText(chance), function() return state.route.chance == chance end,
+        function() UI.SetChance(chance) end)
+    end
+    root:CreateRadio(custom and ("Custom: %s"):format(ChanceText(custom)) or "Custom...",
+      function() return custom ~= nil end, UI.AskChance)
   end)
   opts:SetPoint("RIGHT", queue, "LEFT", -6, 0)
   opts:SetSelectionText(function()
@@ -3618,7 +4026,11 @@ local function CreateRouteBar()
   -- empty or not above his rank: back to the default target
   to:SetScript("OnEnterPressed", function(self)
     local prof = CurrentProfession()
-    if prof then state.route.to[prof] = tonumber(self:GetText()) end
+    if prof then
+      state.route.to[prof] = tonumber(self:GetText())
+      -- a new target is a new route
+      UI.Unlock(prof)
+    end
     self:ClearFocus()
     offset = 0
     UI.Refresh()
@@ -3634,13 +4046,18 @@ local function CreateRouteBar()
     "Use my mats first, off: the cheapest route, your mats (bags, bank, mail, alts) costed at"
       .. " what they'd sell for after the AH cut, so it sells them when levelling with something"
       .. " else costs less. On: what your mats level comes first, counted free (scarce ones"
-      .. " rationed), then the route" })
+      .. " rationed), then the route. Lock this route: its steps stay as prices change, costed"
+      .. " at today's prices, until you reach its target or unlock it. " .. UI.CHANCE_HELP })
   Help(queue, function(self)
     if not self:IsEnabled() then
       return { "Queue route", "An alt's route: log in on it to queue its crafts" }
     end
+    local n, avg = UI.QueueCounts(UI.ShownPlans())
+    local count = state.route.chance
+      and ("%d crafts, %s (average %d)"):format(n, ChanceText(state.route.chance), avg)
+      or ("%d crafts, the average"):format(n)
     return { "Queue route", "Replaces the queue with every step's crafts (Shift-click: adds"
-      .. " them to it instead)",
+      .. " them to it instead): " .. count,
       "Then the Queue tab: Craft next makes them in order. Right-click a step to take it off." }
   end)
   frame.routeTo, frame.routeOpts, frame.routeQueue = to, opts, queue
@@ -4071,7 +4488,8 @@ local function Create()
   frame.clearButton:SetText("Clear")
   frame.clearButton:SetScript("OnClick", function() UI.AskClear() end)
   Help(frame.clearButton, { "Clear", "Empties the whole queue (asks first)",
-    "Right-click a craft to take one off; Ctrl-click to type its count" })
+    "Right-click a craft to take one off; Ctrl-click to type its count, Ctrl+Shift-click a"
+      .. " skill to craft it to" })
   frame.craftMode = Dropdown(96, function(_, root)
     for _, m in ipairs(CRAFT_MODES) do
       local radio = root:CreateRadio(m[2], function() return state.craftMode == m[1] end,
@@ -4245,6 +4663,7 @@ local function Create()
   frame.status = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
   frame.status:SetPoint("BOTTOMLEFT", 12, 8)
   frame.status:SetPoint("BOTTOMRIGHT", -22, 8)   -- clear of the resize grip
+  UI.CreateRouteTo()
   frame.status:SetJustifyH("LEFT")
   frame.status:SetWordWrap(false)
   frame:EnableMouseWheel(true)
@@ -4399,6 +4818,7 @@ function M.OnLoad()
     if state.route[k] == nil then state.route[k] = v end
   end
   state.route.to = type(state.route.to) == "table" and state.route.to or {}
+  state.route.locks = type(state.route.locks) == "table" and state.route.locks or {}
   state.find = type(state.find) == "table" and state.find or {}
   for k, v in pairs(FIND_DEFAULT) do
     if state.find[k] == nil then state.find[k] = type(v) == "table" and CopyTable(v) or v end

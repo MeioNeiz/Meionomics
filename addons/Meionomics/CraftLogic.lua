@@ -1191,7 +1191,9 @@ end
 -- bulk: only a step whose whole count is in bags, so each recipe is one batch; the open
 --   profession's first (no "Open" press in between)
 -- Neither passes a step with a stop (a route's) that can't go yet for a later one of its
--- profession: that one's points are planned for after it
+-- profession: that one's points are planned for after it. An unlearnt step holds nothing: it
+-- may need the rank the later ones give (Bronze Tube at 105, from 100), and training needn't
+-- wait for the rest
 function C.NextCraft(steps, mode, openProf)
   local first, held = nil, {}
   for _, s in ipairs(steps) do
@@ -1201,7 +1203,7 @@ function C.NextCraft(steps, mode, openProf)
     if go then
       if mode ~= "bulk" or prof == openProf then return s end
       first = first or s
-    elseif s.stop and prof then
+    elseif s.stop and prof and s.known then
       held[prof] = true
     end
   end

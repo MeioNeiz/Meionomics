@@ -98,6 +98,21 @@ local function Sold(n)
   return C(key, M.Count(n))
 end
 local function PerDay(n) return n and (Sold(n) .. C("grey", "/day in region")) end
+-- this realm's sold/day guessed from our scans, where there's no region figure (P.ScanSales)
+local function GuessSold(n)
+  if n < 0.05 then return C("bad", "none") end
+  return C(n < P.SELLS_GUESS and "bad" or n < 1 and "warn" or "good", "~" .. M.Count(n))
+end
+local function Guess(n)
+  if n < 0.05 then return C("bad", "none sold here") .. C("grey", " (guess)") end
+  return GuessSold(n) .. C("grey", "/day here (guess)")
+end
+local function DayOf(itemID)
+  local n = P.Get(itemID, "soldPerDay")
+  if n then return PerDay(n) end
+  local g = P.ScanSales(itemID)
+  return g and Guess(g)
+end
 local function Pct(f) return ("%d%%"):format(math.floor(f * 100 + 0.5)) end
 local function Rate(f)
   return C(f < P.SELLS_RATE and "bad" or f < 0.25 and "warn" or "good", Pct(f))
@@ -177,6 +192,7 @@ local function Gather(key, bound, link)
   local itemID = P.Id(key)
   local d = { id = itemID, variant = key ~= itemID }
   for k in pairs(P.SOURCES) do d[k] = P.Get(key, k) end
+  if not d.soldPerDay then d.guessDay = P.ScanSales(key) end
   d.vendor = P.Get(itemID, "vendor")
   d.inv = M.Inventory.Get(itemID)
   d.hasAH = d.minBuyout or d.market or d.regionMarket
@@ -322,6 +338,8 @@ local function CompactFacts(d, on)
       local rate = on.saleRate and d.saleRate
         and (C("grey", S.sep) .. Rate(d.saleRate) .. C("grey", " sell")) or ""
       Short(PerDay(d.soldPerDay) .. rate)
+    elseif on.soldPerDay and d.guessDay then
+      Short(Guess(d.guessDay))
     elseif on.saleRate and d.saleRate then
       Short(Rate(d.saleRate) .. C("grey", " sell"))
     end
@@ -378,10 +396,10 @@ local function CompactFacts(d, on)
     wide[#wide + 1] = { what, right ~= "" and right or nil }
     -- a pattern: is it worth buying? demand for what it makes, crafts to earn its price back
     if d.teaches and rec.out then
-      local perDay = P.Get(rec.out, "soldPerDay")
+      local perDay = DayOf(rec.out)
       local cost = d.minBuyout or d.market
       local payback = M.Recipes.Payback(cost, e.profit)
-      local demand = perDay and (C("grey", "Made item ") .. PerDay(perDay))
+      local demand = perDay and (C("grey", "Made item ") .. perDay)
       local back = payback and (C("grey", "pays back in ") .. Plural(payback, "craft"))
       if demand or back then wide[#wide + 1] = { demand or " ", back } end
     end
@@ -461,6 +479,8 @@ local function Ledger(d)
       local rate = d.saleRate
         and (C("dim", " (") .. Rate(d.saleRate) .. C("dim", " sell)")) or ""
       Add(rows, "row", "Region sold/day" .. rate, Sold(d.soldPerDay))
+    elseif d.guessDay then
+      Add(rows, "row", "Sold/day here (guess)", GuessSold(d.guessDay))
     end
     if ev then EvidenceRows(rows, ev, Money) end
   end
@@ -509,7 +529,7 @@ local function Ledger(d)
       Add(rows, "row", e.where == "vendor" and "Sells to vendor" or "Sells, after 5% cut",
         M.Money(e.value) .. (made > 1 and C("dim", " (" .. made .. " made)") or ""))
       Add(rows, "row", "Profit",
-        Join(Profit(e.profit, e), PerDay(P.Get(rec.out, "soldPerDay"))))
+        Join(Profit(e.profit, e), DayOf(rec.out)))
     end
     local who = R.KnownBy(rec)
     if #who > 0 then Add(rows, "row", C("dim", "Known by " .. table.concat(who, ", "))) end
@@ -533,7 +553,7 @@ local function Ledger(d)
     end
     for _, u in ipairs(shown) do
       Add(rows, "row", RecName(u.rec) .. NotKnown(u.rec),
-        Join(Profit(u.e.profit, u.e), PerDay(P.Get(u.rec.out, "soldPerDay"))))
+        Join(Profit(u.e.profit, u.e), DayOf(u.rec.out)))
     end
   end
   return rows

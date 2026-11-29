@@ -290,6 +290,48 @@ function A.Scans(itemID)
   return Scans(rec and rec.sc, SCAN_ROW)
 end
 
+-- Units that left the AH a day, from a watched item's GetAll rows (sightings skipped: a search
+-- may count half-loaded pages): the drop from one scan to the next, over gaps of SAME_SCAN to
+-- TURN_GAP (longer gaps miss sales hidden by reposts). With 3+ drops the biggest is left out:
+-- one seller pulling a stack isn't demand. Sales, cancels and expiries alike: P.ScanSales
+-- scales it. -> units a day, days covered, days the item was up; nil under a day covered.
+local TURN_GAP = 2 * DAY
+local turnover = {}
+function A.Turnover(itemID)
+  local rec = realmDB and realmDB.items[itemID]
+  local sc = rec and rec.sc
+  if not sc then return nil end
+  local hit = turnover[itemID]
+  if hit and hit.sc == sc then return hit.day, hit.cover, hit.upDays end
+  local drops, biggest, total, cover, upDays, seenDay = 0, 0, 0, 0, 0, {}
+  local prev
+  for _, r in ipairs(Scans(sc, SCAN_ROW)) do
+    if not r.seen and r.qty then
+      if prev then
+        local dt = r.t - prev.t
+        if dt >= SAME_SCAN and dt <= TURN_GAP then
+          cover = cover + dt
+          local gone = prev.qty - r.qty
+          if gone > 0 then
+            drops, total, biggest = drops + 1, total + gone, math.max(biggest, gone)
+          end
+        end
+      end
+      local day = math.floor(r.t / DAY)
+      if r.qty > 0 and not seenDay[day] then
+        seenDay[day] = true
+        upDays = upDays + 1
+      end
+      prev = r
+    end
+  end
+  if drops >= 3 then total = total - biggest end
+  hit = { sc = sc, cover = cover / DAY, upDays = upDays }
+  if cover >= DAY then hit.day = total / hit.cover end
+  turnover[itemID] = hit
+  return hit.day, hit.cover, hit.upDays
+end
+
 -- the whole AH per scan { t, pm, n }: the median of each item's market now over its own 14-day
 -- average, in thousandths (1000 = usual), over n items with 3+ days of averages
 function A.Index()
@@ -599,6 +641,7 @@ local function ReadReplicate()
     end
     lastRead.n, lastRead.t = total, M.Now()
     if M.History then M.History.Refresh() end
+    if M.CraftUI and M.CraftUI.ForgetRoutes then M.CraftUI.ForgetRoutes() end
     Changed()
   end
   Step()

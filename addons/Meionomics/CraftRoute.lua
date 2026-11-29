@@ -9,6 +9,9 @@
 --   opts.max         the training cap, for a rank not his (what-if); else his own
 --   opts.heldFree    held materials cost nothing (already paid for), so the route spends them
 --   opts.others      Route.Reserved's: held units other routes need cost what buying costs
+--   opts.lock        { { id, from, to } } in order (Route.LockSteps): a locked route keeps
+--                    these steps (cut to the rank) and is only costed at today's prices; a
+--                    step that can't be used now and any rank past the last are solved anew
 --   C.Route.Alternatives(plan, step, max) -> other recipes for a step's stretch, cheapest first
 --   C.Route.Start(prof, rank, target, opts) -> job: Plan a slice at a time; job.Step() runs one
 --                    (true when done), then job.plan, or job.err
@@ -43,6 +46,7 @@ local SHORT_PENALTY = 1.5
 local THIN_PENALTY = 1.25
 local PASSES = 3
 local STUCK_STEP = 5
+local CRAFTS_FOR_MAX = 5000
 -- a craft that pays for itself still costs time (crafting, posting, waiting for sales): the
 -- floor per craft, so the route never grinds near-grey crafts for their resale (that is the
 -- Profit view's job). At 1s it planned 129 green Black Silk Packs for 39 points. Scaled by
@@ -128,6 +132,20 @@ function Route.Start(prof, rank, to, opts)
     return job.done
   end
   return job
+end
+
+-- plans' steps as Plan's opts.lock wants them; the tool steps ToolSteps adds are left out
+-- (it adds them again)
+function Route.LockSteps(plans)
+  local out = {}
+  for _, plan in ipairs(plans) do
+    for _, st in ipairs(plan.steps) do
+      if not st.tool and st.to > st.from then
+        out[#out + 1] = { id = st.c.rec.id, from = st.from, to = st.to }
+      end
+    end
+  end
+  return out
 end
 
 ------------------------------------------------------------------------------ Candidates
@@ -412,6 +430,7 @@ local function Cost(steps, opts)
     local s = V.Sales(id)
     local o = { id = id, made = n, used = used, atAH = atAH, value = value, rest = rest,
       de = de > 0 and de >= (P.Get(id, "vendor") or 0) or nil, day = s.day, bound = s.bound,
+      guess = s.guess, none = s.none,
       listed = Route.Listed(id) }
     plan.recoup = plan.recoup + value
     worth[id] = (value + used * (BuyPrice(id) or 0)) / n
@@ -737,8 +756,21 @@ function Route.Plan(prof, rank, to, opts)
   local cands = ToolCosts(Candidates(prof, opts, skipped), prof)
   local reach = to
   local want = Pin(cands, rank, to, opts.pin)
-  local plan, pin = Search(cands, rank, to, opts, want)
-  if plan and opts.heldFree then
+  local plan, pin, locked
+  if opts.lock then
+    local pins, at = {}, rank
+    for _, l in ipairs(opts.lock) do
+      local p = Pin(cands, at, to, l)
+      if p then
+        pins[#pins + 1] = p
+        at = p.to
+      end
+    end
+    plan = #pins > 0 and Best(cands, rank, to, opts, pins)
+    locked = plan and true
+  end
+  if not locked then plan, pin = Search(cands, rank, to, opts, want) end
+  if plan and opts.heldFree and not locked then
     -- the paid route, its held mats now free, as a candidate: "use my mats" must never cost
     -- more, and the search alone missed it (Tailoring 151-225 resale: 0.6g more effort)
     local paidOpts = {}
@@ -766,6 +798,7 @@ function Route.Plan(prof, rank, to, opts)
   local max = opts.max or select(2, C.Rank(prof))
   plan.prof, plan.from, plan.to, plan.reach, plan.skipped = prof, rank, to, reach, skipped
   plan.resale, plan.heldFree, plan.cands, plan.pin = opts.resale, opts.heldFree, cands, pin
+  plan.locked = locked
   ToolSteps(plan)
   plan.stops = {}
   for _, cap in ipairs(Stops(max, reach)) do
@@ -784,7 +817,8 @@ end
 -- money (no craft effort) to take c from a to b in place of step st: crafts, mats at the
 -- plan's unit costs (else the buy price), learning unless another step pays it, less what the
 -- crafts add to the plan's sales of that item (beside what it already sells, st's own aside).
--- -> cost, crafts; nil when a mat has no price
+-- -> cost, crafts, own, saved, sold (what selling the crafts takes off); nil when a mat has
+--   no price
 local function Stretch(plan, st, c, a, b)
   local n = 0
   for k = a, b - 1 do
@@ -809,15 +843,16 @@ local function Stretch(plan, st, c, a, b)
   for _, o in ipairs(plan.steps) do paid = paid or (o ~= st and o.c == c) end
   if not paid then cost = cost + c.fee end
   cost = cost + c.setup
-  local out = c.rec.out
+  local out, sold = c.rec.out, 0
   if plan.resale and out then
     local o = plan.outputs and plan.outputs[out]
     local had = o and o.made or 0
     if c == st.c then had = had - R.Made(c.rec) * st.crafts end
     had = math.max(had, 0)
-    cost = cost - (OutValue(out, had + n * R.Made(c.rec)) - OutValue(out, had))
+    sold = OutValue(out, had + n * R.Made(c.rec)) - OutValue(out, had)
+    cost = cost - sold
   end
-  return cost, n, own, saved
+  return cost, n, own, saved, sold
 end
 
 -- other recipes for step st's stretch, cheapest first (up to max): each priced for what it
@@ -825,7 +860,8 @@ end
 -- many crafts a point), from where it's learnt; the rest of the stretch at the step's own
 -- rate.
 -- -> { { c, from, to, n (its crafts there), delta (money vs the step), crafts (extra vs the
---   step), own, saved (held mats in its own crafts, as Cost's steps) } }
+--   step), own, saved (held mats in its own crafts, as Cost's steps), sold (its crafts' sales
+--   there) } }
 function Route.Alternatives(plan, st, max)
   local base, baseN = Stretch(plan, st, st.c, st.from, st.to)
   if not (base and plan.cands) then return {} end
@@ -838,13 +874,13 @@ function Route.Alternatives(plan, st, max)
     if c ~= st.c and from < st.to and c.grey > from then
       local green = math.floor((c.yellow + c.grey) / 2)
       local e = math.min(st.to, c.grey, math.max(green, from + 1))
-      local cost, n, own, saved = Stretch(plan, st, c, from, e)
+      local cost, n, own, saved, sold = Stretch(plan, st, c, from, e)
       if cost then
         local rest = (span - (e - from)) / span
         local delta = cost + base * rest - base
         local extra = n + baseN * rest - baseN
         out[#out + 1] = { c = c, from = from, to = e, delta = delta, crafts = extra, n = n,
-          own = own, saved = saved,
+          own = own, saved = saved, sold = sold,
           rank = delta + extra * CraftEffort(st.from) }
       end
     end
@@ -1049,6 +1085,7 @@ function Route.FromHeld(prof, rank, opts)
       local s = V.Sales(id)
       plan.outputs[id] = { id = id, made = spare, atAH = atAH, value = value, rest = rest,
         de = de > 0 and de >= (P.Get(id, "vendor") or 0) or nil, day = s.day, bound = s.bound,
+      guess = s.guess, none = s.none,
         listed = Route.Listed(id) }
       plan.recoup = plan.recoup + value
     end
@@ -1153,7 +1190,63 @@ function Route.Reserved(who, prof)
   return out
 end
 
--- the route into the queue: each step's expected crafts, rounded up
-function Route.Enqueue(plan)
-  for _, st in ipairs(plan.steps or {}) do C.Enqueue(st.c.rec, math.ceil(st.crafts), st.to) end
+-- crafts that take c from rank a to b with chance q (from yellow on a craft gives its point
+-- only by chance); nil when it can't (learnt above a, or b past grey)
+function Route.CraftsFor(c, a, b, q)
+  local m = b - a
+  if m <= 0 then return 0 end
+  if a < c.learn or b > c.grey then return nil end
+  local dist, done, n = { [0] = 1 }, 0, 0
+  while done < q - 1e-9 and n < CRAFTS_FOR_MAX do
+    n = n + 1
+    local nxt = {}
+    for j, pr in pairs(dist) do
+      local k = a + j
+      local p = C.Chance(k, c.yellow, c.grey)
+      local up = j + (k < c.yellow and c.ups or 1)
+      if up >= m then done = done + pr * p else nxt[up] = (nxt[up] or 0) + pr * p end
+      if p < 1 then nxt[j] = (nxt[j] or 0) + pr * (1 - p) end
+    end
+    dist = nxt
+  end
+  return n
+end
+
+-- crafts expected to take c from rank a to b (as a route step counts them)
+function Route.ExpectedCrafts(c, a, b)
+  local n = 0
+  for k = a, b - 1 do
+    local p = Points(c, k)
+    if p <= 0 then return nil end
+    n = n + 1 / p
+  end
+  return n
+end
+
+local function Varies(st)
+  return st.to > st.from and st.to - 1 >= st.c.yellow
+end
+
+-- each step's crafts to queue -> { [st] = n }, total. The expected, rounded up; with chance
+-- (0-1), enough to finish the whole route that often: each step that varies gets
+-- chance^(1/steps that vary), as their luck is independent and each step's mats its own
+function Route.Counts(plan, chance)
+  local vary = 0
+  for _, st in ipairs(plan.steps or {}) do if Varies(st) then vary = vary + 1 end end
+  local q = chance and vary > 0 and chance ^ (1 / vary)
+  local out, total = {}, 0
+  for _, st in ipairs(plan.steps or {}) do
+    local n = math.ceil(st.crafts - 1e-6)
+    if q and Varies(st) then
+      n = math.max(n, Route.CraftsFor(st.c, math.floor(st.from), st.to, q) or n)
+    end
+    out[st], total = n, total + n
+  end
+  return out, total
+end
+
+-- the route into the queue (Route.Counts)
+function Route.Enqueue(plan, chance)
+  local counts = Route.Counts(plan, chance)
+  for _, st in ipairs(plan.steps or {}) do C.Enqueue(st.c.rec, counts[st], st.to) end
 end
