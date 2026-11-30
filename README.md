@@ -74,7 +74,7 @@ price.
 ![Sell: bag items with the price to post at, the cheapest listing, the deposit and the
 chance it sells](docs/sell.png)
 
-New, off at first (`/meio lowprice on`): a warning under Post when your price is 40% or more
+New, off at first (`/meio lowprice on`): a warning under Post when your price is more than 40%
 under the usual price, or nets less than a vendor pays. It never blocks Post.
 
 Also: Browse (deals below market or vendor price) and Patterns worth learning.
