@@ -37,6 +37,11 @@
 -- Outputs the previous route didn't make are valued as if made over their usable range (all
 -- of it, and again up to green: see Guess): valued as one sale each, every unused recipe
 -- looked profitable and the passes flipped between them.
+-- A mat this profession crafts for a step (Coarse Blasting Powder for Coarse Dynamite; the
+-- shopping list makes it first) gives points too: a step's craft counts its own points plus
+-- those crafts' (c.feeds), for the share of that mat crafted fresh, not held or made by an
+-- earlier step (share). Without, the powder took Engineering 75 to 95 before the dynamite
+-- planned for 75-93, which was then past its stop: dynamite mats bought for nothing.
 local _, M = ...
 local R, P, C = M.Recipes, M.Prices, M.Craft
 local V = C.Value
@@ -49,6 +54,8 @@ local THIN_PENALTY = 1.25
 local PASSES = 3
 local STUCK_STEP = 5
 local CRAFTS_FOR_MAX = 5000
+-- Cost's rounds settling the share of fed mats crafted fresh (crafts set use, use the share)
+local SHARE_ROUNDS = 3
 -- a craft that pays for itself still costs time (crafting, posting, waiting for sales): the
 -- floor per craft, so the route never grinds near-grey crafts for their resale (that is the
 -- Profit view's job). At 1s it planned 129 green Black Silk Packs for 39 points. Scaled by
@@ -278,10 +285,75 @@ local function Fed(opts, id, need)
   return math.max(0, need - HeldUse(opts, id, need))
 end
 
+-- expected points from one craft at a rank, its own
+local function Own(c, k)
+  if k < c.learn or k >= c.grey then return 0 end
+  if k < c.yellow then return c.ups end
+  return C.Chance(k, c.yellow, c.grey)
+end
+
+-- with the crafts of its mats made fresh for it (share: mat id -> part crafted, from the
+-- route's own quantities; nil: its own points only). None once it is grey itself
+local function Points(c, k, share)
+  local p = Own(c, k)
+  if p <= 0 or not (share and c.feeds) then return p end
+  for _, f in ipairs(c.feeds) do
+    local part = share[f.id]
+    if part and part > 0 then p = p + f.q * part * Own(f.x, k) end
+  end
+  return p
+end
+
+-- crafts a craft of c takes, its mats' fresh crafts included: each costs time
+local function CraftsEach(c, share)
+  local n = 1
+  if not (share and c.feeds) then return n end
+  for _, f in ipairs(c.feeds) do n = n + f.q * (share[f.id] or 0) end
+  return n
+end
+
+-- of each mat a recipe here crafts for others, the part the route crafts fresh: what it
+-- needs (use) less held units it spends and what its own steps make
+local function Share(feedIds, use, made, opts)
+  if not feedIds then return nil end
+  local share
+  for id in pairs(feedIds) do
+    local need = use[id] or 0
+    if need > 0 then
+      local fresh = need - HeldUse(opts, id, need) - (made[id] or 0)
+      share = share or {}
+      share[id] = math.max(0, fresh) / need
+    end
+  end
+  return share
+end
+
+-- c.feeds = { { id, x (the candidate crafting it), q (its crafts per craft of c) } } for the
+-- mats crafting beats buying (the shopping list's rule) and a candidate here makes;
+-- cands.feedIds those mats
+local function Feeds(cands)
+  local byRec = {}
+  for _, c in ipairs(cands) do byRec[c.rec.id] = c end
+  for _, c in ipairs(cands) do
+    for _, m in ipairs(c.rec.mats) do
+      local _, crafted, rec = BuyPrice(m[1])
+      local x = crafted and rec and byRec[rec.id]
+      if x and x ~= c then
+        c.feeds = c.feeds or {}
+        c.feeds[#c.feeds + 1] = { id = m[1], x = x, q = m[2] / R.Made(rec) }
+        cands.feedIds = cands.feedIds or {}
+        cands.feedIds[m[1]] = true
+      end
+    end
+  end
+  return cands
+end
+
 -- one pass's unit prices: mats by the previous route's use of stock and listings, outputs by
 -- how many of them it made
-local function Pricer(use, made, guess, opts)
+local function Pricer(use, made, guess, opts, feedIds)
   local price, value = {}, {}
+  price.share = Share(feedIds, use, made, opts)
   function price.Mat(id)
     if price[id] == nil then
       local buy, crafted = BuyPrice(id)
@@ -326,13 +398,6 @@ local function CraftCost(c, price, value)
   return cost
 end
 
--- expected points from one craft at a rank
-local function Points(c, k)
-  if k < c.learn or k >= c.grey then return 0 end
-  if k < c.yellow then return c.ups end
-  return C.Chance(k, c.yellow, c.grey)
-end
-
 ------------------------------------------------------------------------------ Solving
 -- best[s]: cheapest from s to the target. A step uses one recipe from s to e: its learning
 -- cost plus the sum of cost / points over each level. H keeps, per recipe, the best end
@@ -345,19 +410,21 @@ local function Solve(cands, from, to, price, value, paid)
     local net = CraftCost(c, price, value)
     if net then
       st[i] = { c = c, net = searchProfit and net or math.max(net, 0), q = 0,
+        each = CraftsEach(c, price.share),
         top = math.min(c.grey, to), fee = (paid and paid[c] and 0 or c.fee) + c.setup
           + solveStep }
     end
   end
   for s = to - 1, from, -1 do
     local bestCost, bestI, bestE = math.huge, nil, nil
-    local effort = CraftEffort(s)
+    local base = CraftEffort(s)
     for i, x in pairs(st) do
+      local effort = base * x.each
       if s < x.top then
         if best[s + 1] and (not x.h or best[s + 1] - x.q < x.h) then
           x.h, x.e = best[s + 1] - x.q, s + 1
         end
-        local pts = Points(x.c, s)
+        local pts = Points(x.c, s, price.share)
         if pts > 0 then
           x.q = x.q + math.max(x.net + effort, effort * 0.5) / pts
           if x.h then
@@ -392,16 +459,36 @@ end
 local function Cost(steps, opts)
   local use, made, plan = {}, {}, { steps = steps, buy = 0, heldValue = 0, learn = 0,
     setup = 0, recoup = 0, crafts = 0, complete = true }
+  local feedIds, share
+  for _, st in ipairs(steps) do
+    for _, f in ipairs(st.c.feeds or {}) do
+      feedIds = feedIds or {}
+      feedIds[f.id] = true
+    end
+  end
+  for _ = 1, feedIds and SHARE_ROUNDS or 0 do
+    local u, mk = {}, {}
+    for _, st in ipairs(steps) do
+      local n = 0
+      for k = st.from, st.to - 1 do n = n + 1 / Points(st.c, k, share) end
+      for _, m in ipairs(st.c.rec.mats) do u[m[1]] = (u[m[1]] or 0) + m[2] * n end
+      local out = st.c.rec.out
+      if out then mk[out] = (mk[out] or 0) + R.Made(st.c.rec) * n end
+    end
+    share = Share(feedIds, u, mk, opts)
+  end
+  plan.share = share
   local first = {}
   for _, st in ipairs(steps) do
     local f = first[st.c]
     st.fee, st.learnt = f and 0 or st.c.fee, f and f.from or nil
     first[st.c] = f or st
+    -- the spread is the step's own chance's: its mats' crafts count as their expected points
     local n, var = 0, 0
     for k = st.from, st.to - 1 do
-      local p = Points(st.c, k)
+      local p, own = Points(st.c, k, share), Own(st.c, k)
       n = n + 1 / p
-      if p < 1 then var = var + (1 - p) / (p * p) end
+      if own < 1 then var = var + (1 - own) / (p * p) end
     end
     st.crafts, st.sd = n, math.sqrt(var)
     plan.crafts = plan.crafts + n
@@ -533,7 +620,7 @@ end
 local function Effort(p)
   local e = p.net + #p.steps * stepEffort
   for _, st in ipairs(p.steps) do
-    e = e + (st.crafts or 0) * CraftEffort((st.from + st.to) / 2)
+    e = e + (st.crafts or 0) * CraftsEach(st.c, p.share) * CraftEffort((st.from + st.to) / 2)
   end
   return e
 end
@@ -545,7 +632,7 @@ local function Best(cands, rank, to, opts, pins)
     for _, pin in ipairs(pins or {}) do paid[pin.c] = true end
     local guess = Guess(cands, rank, to, toGreen)
     for _ = 1, PASSES do
-      local price, value = Pricer(use, made, guess, opts)
+      local price, value = Pricer(use, made, guess, opts, cands.feedIds)
       local steps = Steps(cands, rank, to, price, value, pins, paid)
       if not steps then break end
       local p
@@ -775,7 +862,7 @@ function Plan(prof, rank, to, opts)
   R.ResetCache()
   wipe(memo)
   local skipped = { unverified = 0, noSource = 0 }
-  local cands = ToolCosts(Candidates(prof, opts, skipped), prof)
+  local cands = Feeds(ToolCosts(Candidates(prof, opts, skipped), prof))
   local reach = to
   local want = Pin(cands, rank, to, opts.pin)
   local plan, pin, locked
@@ -844,7 +931,7 @@ end
 local function Stretch(plan, st, c, a, b)
   local n = 0
   for k = a, b - 1 do
-    local p = Points(c, k)
+    local p = Points(c, k, plan.share)
     if p <= 0 then return nil end
     n = n + 1 / p
   end
@@ -935,7 +1022,7 @@ local HELD_MAX_CRAFTS = 400
 local function RateAt(plan, k)
   for _, st in ipairs(plan.steps) do
     if k >= st.from and k < st.to then
-      local p = Points(st.c, k)
+      local p = Points(st.c, k, plan.share)
       if p <= 0 or not st.mats then return nil end
       local money = st.crafts > 0 and (st.mats + (st.setup or 0) - (st.value or 0)) / st.crafts
         or 0
@@ -1260,7 +1347,11 @@ function Route.Counts(plan, chance)
   for _, st in ipairs(plan.steps or {}) do
     local n = math.ceil(st.crafts - 1e-6)
     if q and Varies(st) then
-      n = math.max(n, Route.CraftsFor(st.c, math.floor(st.from), st.to, q) or n)
+      local sure = Route.CraftsFor(st.c, math.floor(st.from), st.to, q)
+      -- its own chance only: fewer when its mats' crafts give points too, in step
+      local own = plan.share and st.c.feeds and Route.ExpectedCrafts(st.c, st.from, st.to)
+      if sure and own and own > st.crafts then sure = math.ceil(sure * st.crafts / own) end
+      n = math.max(n, sure or n)
     end
     out[st], total = n, total + n
   end

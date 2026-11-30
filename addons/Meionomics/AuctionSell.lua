@@ -5,7 +5,7 @@
 -- to confirm a price, Blizzard's popup is hidden (its Accept would confirm the Sell tab's post,
 -- not ours) and the next press confirms instead.
 -- Left out: bound, quest and non-auctionable items, and the craft queue's mats.
--- M.db.sellShowAll: also list rows not worth posting. M.db.sellDuration: 1/2/3 = 12/24/48h.
+-- M.db.sellShowAll: also list rows not worth posting. M.db.sellDuration: 1/2/3 = 2/8/24h.
 local _, M = ...
 local B, Q, UI, C = M.AuctionBrowse, M.AuctionRules, M.AuctionUI, M.Craft
 local SD = M.SellDay
@@ -17,7 +17,7 @@ BINDING_NAME_MEIONOMICS_SELL_NEXT = "Post next bag item (AH Sell view)"
 
 local SEARCH_WAIT = 5
 local POST_WAIT = 10
-local HOURS = { 12, 24, 48 }
+local HOURS = { 2, 8, 24 }
 
 local live = {}     -- keyStr -> { comp, mine } read this visit (false: no answer)
 local skipped = {}  -- keyStr -> true, this visit
@@ -298,6 +298,14 @@ function S.Post(sel)
     B.state.rows = Build()
     return B.Refresh()
   end
+  -- S.Guard (AuctionPostCheck.lua): a price far under usual takes a second press
+  local why = S.Guard and S.Guard(r)
+  if why and not r.lowAsked then
+    r.lowAsked = why
+    M.Print(("%s at %s each: %s. Press Post again to post it anyway, or Skip it."):format(
+      r.name, M.Money(r.unit), why))
+    return B.Refresh()
+  end
   local args, fn
   if r.commodity then
     args, fn = { r.loc, Duration(), r.qty, r.unit }, C_AuctionHouse.PostCommodity
@@ -411,6 +419,7 @@ local function Prepare(rows)
       or (r.quoted and not r.unit) or nil
     r.glow = (post and post.row == r) or nil
     r.planRank = PLAN[r.plan][1]
+    if S.Mark then S.Mark(r) end
   end
 end
 
@@ -447,6 +456,8 @@ local function ByPlan(a, b, desc)
     if desc then return a.planRank > b.planRank end
     return a.planRank < b.planRank
   end
+  -- r.usual (AuctionPostCheck.lua): the items he always posts go first
+  if (a.usual or false) ~= (b.usual or false) then return a.usual and true or false end
   if (a.value or 0) ~= (b.value or 0) then return (a.value or 0) > (b.value or 0) end
   return a.name < b.name
 end

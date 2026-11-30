@@ -30,7 +30,10 @@ local FLAG_VISITS, FLAG_SPAN = 8, 2 * DAY
 local DIP_Z = -3.5
 local FALL_VISITS, FALL_SPAN = 3, 12 * 3600
 local S_FLOOR = math.log(1.03)
-local HOURS = { 12, 24, 48 }
+-- Forever's auction lengths (Duration 1-3) and, since 18 Nov, deposits: this share of the
+-- vendor price, at least 1c (8h posts in game paid exactly 20%)
+local HOURS = { 2, 8, 24 }
+local DEPOSIT = { 0.05, 0.2, 0.6 }
 
 -- default fill curve before any posts (research toy market, flat): m under ref -> P
 local KNOT_M = { -0.05, 0, 0.01, 0.02, 0.03, 0.05, 0.08, 0.12 }
@@ -60,10 +63,17 @@ local pending               -- the post being created: auctions arrive one event
 local orphans = {}          -- { auctionID, t } created before the post hook ran
 
 local function Realm() return A.Realm() end
+-- posts logged before the lengths were fixed say 12/24/48h for 2/8/24h
+local OLD_HOURS = { [12] = 2, [24] = 8, [48] = 24 }
+
 local function Posts()
   local r = Realm()
   if not r then return {} end
   r.posts = r.posts or {}
+  if not r.postHours then
+    for _, p in ipairs(r.posts) do p.h = OLD_HOURS[p.h] or p.h end
+    r.postHours = 2
+  end
   return r.posts
 end
 
@@ -202,7 +212,7 @@ local function Online(t)
 end
 
 local function Backfill()
-  local csv = P.TSMCsv and P.TSMCsv("csvSales")
+  local csv = P.LedgerCsv and P.LedgerCsv("csvSales")
   if not csv then return end
   local open = {}
   for _, p in ipairs(Posts()) do
@@ -514,6 +524,15 @@ local function LastDeposit(itemID)
   end
 end
 
+-- the deposit per unit at the Sell tab's length (default 8h), from the vendor price; nil
+-- while the item's data hasn't loaded
+function SD.EstDeposit(itemID, duration)
+  local vendor = P.Get(itemID, "vendor")
+  if not vendor then return nil end
+  local rate = DEPOSIT[duration or M.db.sellDuration or 2] or DEPOSIT[2]
+  return math.max(1, math.floor(vendor * rate))
+end
+
 -- opts: comp (cheapest rival; else our last sighting while fresh), deposit (per unit), floor
 -- -> { price, P, m, ref, comp, dip, fall, dipUnits, dipSellers, g, v, fit, slow,
 --   rows = { { m, price, P, v, ok (passes the 4-in-5 test and the floor) } } } or nil
@@ -535,7 +554,7 @@ function SD.Quote(itemID, opts)
     local base, since, sold = SD.Jump(itemID, comp)
     if base then q.jump, q.ref, q.jumpSince, q.jumpSold = true, base, since, sold end
   end
-  local d = opts.deposit or LastDeposit(itemID) or 0
+  local d = opts.deposit or LastDeposit(itemID) or SD.EstDeposit(itemID) or 0
   q.deposit = d
   local best
   q.rows = {}
@@ -584,7 +603,7 @@ function SD.Record(itemID)
           r.expired = r.expired + 1
         elseif st.c then
           r.cancelled = r.cancelled + 1
-        elseif now - p.t <= (p.h or 48) * 3600 then
+        elseif now - p.t <= (p.h or 24) * 3600 then
           r.up = r.up + 1
         else
           r.unknown = r.unknown + 1

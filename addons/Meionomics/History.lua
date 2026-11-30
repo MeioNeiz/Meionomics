@@ -810,7 +810,8 @@ function FillSell(key, ctx)
   end
 
   local sales = P.Sales(itemID)
-  Head("Your sales", #sales > 0 and "TSM ledger" or nil)
+  local own = M.Accounts and M.Accounts.UseOwn()
+  Head("Your sales", #sales > 0 and (own and "your ledger" or "TSM ledger") or nil)
   if #sales > 0 then
     local units, gold = 0, 0
     for _, s in ipairs(sales) do
@@ -822,7 +823,7 @@ function FillSell(key, ctx)
     Add("Sold for", M.Money(gold))
     Add("Last sale", M.Money(last.price) .. C("dim", " " .. Ago(M.Now() - last.time)))
   else
-    Add(C("dim", P.TSMCsv("csvSales") and "None yet" or "Needs TSM's accounting"))
+    Add(C("dim", P.LedgerCsv("csvSales") and "None yet" or "Needs TSM's accounting"))
   end
   for i = n + 1, #col.rows do col.rows[i]:Hide() end
   return y

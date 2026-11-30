@@ -1,5 +1,25 @@
 # Meionomics
 
+## 1.6.0
+
+- Routes count the skill points from crafting a step's own mats (powder, bolts) and the time
+  those crafts take, so the queue no longer makes mats for a step it then skips
+- Auction lengths are Forever's 2, 8 and 24 hours (they showed as 12, 24 and 48), and posts
+  you made before are read with the right length
+- Deposits follow Forever's rule, 5, 20 or 60% of the vendor price by length, when an item
+  has no posts of yours to go by
+- Low price warning (off by default; Settings or /meio lowprice on): a red line under Post on
+  the Sell tab when the price is far under the item's usual price, where one cheap listing
+  sets Blizzard's default, or nets less than a vendor pays. Post still works
+- Route arrows to trainers and vendors (off by default; Settings or /meio arrows on): a route step you
+  haven't learnt names the nearest trainer or pattern vendor, and Alt+right-click points the
+  arrow there (Meio Map, TomTom or the map pin); vendor-bought mats name their nearest vendor
+  and a click points there. Needs QuestieDB
+- Your own ledger: sales, buys, expired and cancelled auctions, mail gold and vendor trades
+  are recorded per realm. With TSM, TSM's accounting stays what prices read (/meio ledger
+  own on to read yours); without TSM, yours is read. /meio ledger shows the totals
+- Meio Hub's launcher shows how many crafts are queued
+
 ## 1.5.1
 
 - Counts on alts and in your bank now also come from Meio Bags when Syndicator isn't

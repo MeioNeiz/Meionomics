@@ -299,6 +299,25 @@ function P.Stray(itemID) return select(2, Cheapest(itemID)) end
 -- over: our sighting's cheapest rival when at least as new as TSM's realm data, else TSM's min
 function P.Current(itemID) return (Cheapest(itemID)) end
 
+-- every key a price can be read for, each once: our sightings (variant keys too), then
+-- AppData items none of them has (TSM_API can't list). fn(key) returning true stops
+function P.EachPriced(fn)
+  local seen = {}
+  local realm = M.Auction.Realm()
+  for key in pairs(realm and realm.items or {}) do
+    seen[key] = true
+    if fn(key) then return end
+  end
+  for _, b in pairs(blocks) do
+    for id in pairs(b.items) do
+      if not seen[id] then
+        seen[id] = true
+        if fn(id) then return end
+      end
+    end
+  end
+end
+
 -- how old the item's realm AH price is -> seconds, and true when it's our own sighting rather
 -- than TSM's app data; nil when neither has a time
 function P.Age(itemID)
@@ -648,12 +667,25 @@ function P.TSMCsv(key)
   return type(csv) == "string" and csv or nil
 end
 
-local ledger
+-- the ledger readers read, in TSM's CSV shape: our own book (Accounts.lua) when it's the one
+-- in use, else TSM's
+function P.LedgerCsv(key)
+  local Ac = M.Accounts
+  if Ac and Ac.UseOwn() then return Ac.Csv(key) end
+  return P.TSMCsv(key)
+end
+-- changes when the ledger in use does: our book grows while you play, TSM's is as of login
+local function LedgerVersion()
+  local Ac = M.Accounts
+  return Ac and Ac.UseOwn() and Ac.Version() or -1
+end
+
+local ledger, ledgerV
 local function Ledger()
-  if ledger then return ledger end
-  ledger = {}
+  if ledger and ledgerV == LedgerVersion() then return ledger end
+  ledger, ledgerV = {}, LedgerVersion()
   for kind, key in pairs({ sale = "csvSales", buy = "csvBuys" }) do
-    local csv = P.TSMCsv(key)
+    local csv = P.LedgerCsv(key)
     if type(csv) == "string" then
       -- itemString,stackSize,quantity,price,otherPlayer,player,time,source
       local row = "\ni:(%d+)[^,\n]*,%d+,(%d+),(%d+),[^,\n]*,[^,\n]*,(%d+),Auction"
@@ -673,12 +705,12 @@ local function Ledger()
   return ledger
 end
 
--- itemID -> auction sales oldest first; TSM's ledger is as of login, so parsed once
-local salesIndex
+-- itemID -> auction sales oldest first, parsed once per ledger version
+local salesIndex, salesV
 local function SalesIndex()
-  if salesIndex then return salesIndex end
-  salesIndex = {}
-  local csv = P.TSMCsv("csvSales")
+  if salesIndex and salesV == LedgerVersion() then return salesIndex end
+  salesIndex, salesV = {}, LedgerVersion()
+  local csv = P.LedgerCsv("csvSales")
   if not csv then return salesIndex end
   local row = "\ni:(%d+)[^,\n]*,%d+,(%d+),(%d+),[^,\n]*,[^,\n]*,(%d+),Auction"
   for id, qty, price, t in csv:gmatch(row) do

@@ -379,7 +379,7 @@ end
 -- Trades with your own characters don't count.
 function I.Ledger(pool, days)
   days = days or LEDGER_DAYS
-  local sales, buys = P.TSMCsv("csvSales"), P.TSMCsv("csvBuys")
+  local sales, buys = P.LedgerCsv("csvSales"), P.LedgerCsv("csvBuys")
   if not (sales or buys) then return nil end
   local mine = {}
   for _, c in pairs(R.Chars()) do if c.name then mine[c.name] = true end end

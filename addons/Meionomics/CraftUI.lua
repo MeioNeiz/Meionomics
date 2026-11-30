@@ -1522,6 +1522,27 @@ local function OwnMats(tt, t)
     .. " less than buying them"):format(M.Money(t.saved))), nil, nil, nil, true)
 end
 
+-- where the route learns an unlearnt step: its trainer, or its pattern's vendor when it buys
+-- the pattern there (AH or held patterns: nowhere to go). nil when not known (Where.lua needs
+-- QuestieDB, and a game restart the first time). Off unless /meio arrows on
+local function Where() return M.toggles.arrows() and M.Where or nil end
+
+local function LearnSpot(st)
+  local W, x, c = Where(), st.x, st.c
+  if not (W and x) or x.known or st.learnt or c.held then return nil end
+  if st.spot == nil then
+    local vendor = c.how == "pattern" and c.src and c.src.how == "vendor"
+    st.spot = (c.how == "trainer" and W.Trainer(c.rec, x.learn)
+      or vendor and c.item and W.Vendor(c.item)) or false
+  end
+  return st.spot or nil
+end
+
+local function GoTo(spot, what)
+  if spot and M.Where.Go(spot) then return UI.Say("Arrow to " .. M.Where.Text(spot)) end
+  UI.Say(Hex(BAD, spot and "Can't set a waypoint there" or ("No " .. what .. " known")))
+end
+
 local function RouteStepTip(st, plan)
   local tip = RecipeTip(st.x)
   return function(tt)
@@ -1560,6 +1581,11 @@ local function RouteStepTip(st, plan)
     if st.c.src and st.c.src.how == "unknown" then
       tt:AddLine(Hex(DIM, "~: pattern's AH listings not known, costed at its usual price"),
         nil, nil, nil, true)
+    end
+    local spot = LearnSpot(st)
+    if spot then
+      Pair(tt, st.c.how == "pattern" and "Pattern sold by" or "Learn from", M.Where.Text(spot))
+      tt:AddLine(Hex(DIM, "Alt+right-click: arrow there"))
     end
   end
 end
@@ -1711,11 +1737,14 @@ local function AddAltRows(out, st, plan)
   for _, a in ipairs(alts) do out[#out + 1] = AltRow(a, st, plan) end
 end
 
--- left queues the step's crafts, right takes them off; Alt finds it, Ctrl types a count,
--- Shift swaps the recipe
+-- left queues the step's crafts, right takes them off; Alt finds it (Alt+right on an unlearnt
+-- step: arrow to its trainer or pattern vendor), Ctrl types a count, Shift swaps the recipe
 local function StepClick(st, plan)
   return function(button, row)
     local rec = st.c.rec
+    if IsAltKeyDown() and button == "RightButton" and LearnSpot(st) then
+      return GoTo(LearnSpot(st), "trainer")
+    end
     if IsAltKeyDown() then return UI.Find(rec, IsShiftKeyDown()) end
     if IsShiftKeyDown() then return not plan.held and SwapMenu(row, st, plan) end
     if AltShown() then return end
@@ -1782,6 +1811,11 @@ local function RouteMatTip(m)
         ("%d x %s"):format(m.buy, Money(m.price)))
       if m.vendor then
         Pair(tt, "Sold by vendors", Money(m.vendor))
+        local spot = Where() and M.Where.Vendor(m.id)
+        if spot then
+          Pair(tt, "Nearest", M.Where.Text(spot))
+          tt:AddLine(Hex(DIM, "Click: arrow there"))
+        end
       elseif not m.crafted then
         local l = m.listed
         Pair(tt, "On the AH", l and ("%d (%s)"):format(l.qty, l.age and ("scan " .. C.Ago(l.age))
@@ -1805,7 +1839,10 @@ local function MatRow(m)
   return { oneLine = true, icon = C_Item.GetItemIconByID(m.id), name = ItemName(m.id),
     cells = { "", need, held >= need and Hex(GOOD, held) or held > 0 and Hex(ACCENT, held)
       or Hex(DIM, "0"), count, cost },
-    tip = RouteMatTip(m) }
+    tip = RouteMatTip(m),
+    click = m.vendor and m.buy > 0 and Where() and function()
+      GoTo(M.Where.Vendor(m.id), "vendor")
+    end or nil }
 end
 
 -- "Dark's Blacksmithing 6-75", "your First Aid 56-75"

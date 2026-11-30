@@ -3,7 +3,8 @@
 -- minimum / normal / maximum price); hovering the line shows the rule's sums. A price the player
 -- typed is never replaced and Post is never blocked. The next bag of an item he posted at his own
 -- price gets that price again, until he posts at the quote or closes the AH. Posting an item
--- makes it watched (daily history).
+-- makes it watched (daily history). A price far under the usual, or under what a vendor pays,
+-- gets a red line on both Sell frames.
 -- Forever lists everything as non-commodity items, so only ItemSellFrame is hooked; TSM's own AH
 -- window doesn't show the Sell tab, so nothing here runs while it's in use.
 --   /meio autoprice on|off
@@ -103,6 +104,56 @@ end
 
 local function Pair(left, right)
   GameTooltip:AddDoubleLine(left, right, 1, 0.82, 0, 1, 1, 1)
+end
+
+------------------------------------------------------------------------------ Low price
+-- one cheap listing (bait) makes Blizzard's default match it, and the next seller posts a stack
+-- at half price. Both Sell frames (trade goods open the commodity one) get a red line under
+-- Post while the unit price in the box is far under the usual price or nets less than a
+-- vendor pays. Never blocks Post.
+local LOW = 0.6
+
+-- why a unit price looks too low to post at -> text, or nil. key: the variant key (A.Key);
+-- quote: Q.Quote's, so an item it already says to vendor isn't warned for netting under vendor
+function UI.LowPrice(id, price, key, quote)
+  if not (id and price and price > 0) then return nil end
+  local P = M.Prices
+  local vendor = P.Get(id, "vendor")
+  if vendor and vendor > 0 and math.floor(price * 0.95) < vendor
+    and not (quote and quote.action == "vendor") then
+    return ("Under what a vendor pays (%s)"):format(M.Money(vendor))
+  end
+  local usual = P.Best(key or id, nil, "market", "regionSale", "historical")
+  if usual and price < usual * LOW then
+    return ("%d%% under its usual %s: one cheap listing can set this price"):format(
+      math.floor((1 - price / usual) * 100 + 0.5), M.Money(usual))
+  end
+end
+
+local function LowText(sf)
+  return UI.LowPrice(sf.meioItem, sf.PriceInput and sf.PriceInput:GetAmount(), sf.meioKey,
+    sf.meioQuote)
+end
+
+local function Warn(sf)
+  local text = sf.meioItem and M.toggles.lowPrice() and LowText(sf)
+  if not text then
+    if sf.meioWarn then sf.meioWarn:Hide() end
+    return
+  end
+  if not sf.meioWarn then
+    -- under our price line on the item frame; the commodity frame has none
+    local line = sf == AuctionHouseFrame.ItemSellFrame and Line(sf)
+    local fs = sf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("TOP", line or sf.PostButton, "BOTTOM", 0, line and -4 or -10)
+    fs:SetPoint("LEFT", sf, "LEFT", 16, 0)
+    fs:SetPoint("RIGHT", sf, "RIGHT", -16, 0)
+    fs:SetJustifyH("CENTER")
+    fs:SetWordWrap(true)
+    sf.meioWarn = fs
+  end
+  sf.meioWarn:SetText(C("bad", text))
+  sf.meioWarn:Show()
 end
 
 -- hover over the line: the three prices, and on Shift how each is worked out
@@ -222,6 +273,7 @@ local function OnPriceSelection(sf)
   sf.meioSuggest = price
   Say(sf, action, price, tone, text, price and sf.PriceInput:GetAmount() ~= price)
   sf.meioLive, sf.meioFloor = live, q.floor
+  Warn(sf)
   ShowPanel(sf)
 end
 
@@ -256,6 +308,7 @@ local function OnCommodityItem(cf)
   end
   cf.meioItem = C_Item.GetItemID(loc)
   cf.meioKey = A.Key(C_Item.GetItemLink(loc))
+  Warn(cf)
   ShowPanel(cf)
 end
 
@@ -263,6 +316,7 @@ end
 -- the panel only if neither holds one once that has settled
 local function OnSellHide(self)
   self.meioItem, self.meioKey = nil, nil
+  if self.meioWarn then self.meioWarn:Hide() end
   C_Timer.After(0, function()
     local ah = AuctionHouseFrame
     for _, f in ipairs({ ah.ItemSellFrame, ah.CommoditiesSellFrame }) do
@@ -274,6 +328,7 @@ end
 
 -- a typed price, quantity or duration: the Selling column's "In the box" row, at most 5/s
 local function OnPostState(self)
+  Safe(Warn, self)
   local shown = M.History and M.History.SellShown(self.meioKey or self.meioItem)
   if self.meioRedraw or not shown then return end
   self.meioRedraw = true

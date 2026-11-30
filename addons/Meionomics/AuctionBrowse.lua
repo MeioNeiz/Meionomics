@@ -325,13 +325,16 @@ local function Reset(text)
   if B.View().OnSearch then B.View().OnSearch() end
 end
 
-function B.Search(text)
+-- extra: { classFilters, filters, minLevel, maxLevel, exact } (AuctionSearches.lua)
+function B.Search(text, extra)
   if B.View().keysOnly then B.SetView("items") end
   Reset(text)
   state.busy, state.waitBrowse = true, true
-  C_AuctionHouse.SendBrowseQuery({ searchString = text or "", filters = {},
-    itemClassFilters = B.View().classFilters or {}, sorts = { { sortOrder =
-    Enum.AuctionHouseSortOrder.Price, reverseSort = false } } })
+  extra = extra or {}
+  C_AuctionHouse.SendBrowseQuery({ searchString = text or "", filters = extra.filters or {},
+    itemClassFilters = extra.classFilters or B.View().classFilters or {},
+    minLevel = extra.minLevel, maxLevel = extra.maxLevel, exactMatch = extra.exact,
+    sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } } })
   local search = state.queue
   state.heard = GetTime()
   local function Check()

@@ -207,6 +207,9 @@ M.toggles = {
   autoScan = function() return Db("autoScan") ~= false end,
   autoPrice = function() return Db("autoPrice") ~= false end,
   ahDetail = function() return Db("ahDetail") == true end,
+  lowPrice = function() return Db("lowPrice") == true end,
+  arrows = function() return Db("arrows") == true end,
+  ledgerOwn = function() return Db("ledger", "own") == true end,
   tooltips = function() return Db("tooltips") ~= false end,
 }
 
@@ -258,10 +261,28 @@ local HELP = {
       "history" },
     { "/meio history reset", "put its free window back in the middle" },
   } },
+  { "arrows", "on||off", "a route's trainers and vendors: name the nearest, point the arrow",
+    "arrows" },
   { "reset", "", "put the windows back where they start" },
   "Auction house",
   { "autoscan", "on||off", "scan the AH when it opens", "autoScan" },
   { "autoprice", "on||off", "price the Sell tab for you", "autoPrice" },
+  { "lowprice", "on||off", "warn under Post when a price is far under usual", "lowPrice" },
+  { "searches", "[on||off||list...]", "saved searches and Buy several on the AH tab",
+    "searches", detail = {
+    { "/meio searches on||off", "the search box's list of saved searches, and Buy several",
+      "searches" },
+    { "/meio searches list", "print them, starred first" },
+    { "/meio searches import", "add TSM's saved searches again" },
+    { "/meio searches clear", "forget every unstarred one" },
+  } },
+  { "postcheck", "[on||off||list...]", "Sell from bags: usual items first, stop low prices",
+    "postCheck", detail = {
+    { "/meio postcheck on||off", "your usual items first, and a second press for a price far "
+      .. "under usual", "postCheck" },
+    { "/meio postcheck list", "the items counted as usual" },
+    { "/meio postcheck import", "add TSM's saved posting searches again" },
+  } },
   { "quote", "<item>", "sell, vendor or keep an item, and why", detail = {
     { "/meio quote <item link or ID>", "Shift-click an item to link it" },
   } },
@@ -269,6 +290,12 @@ local HELP = {
     { "/meio sells <item link or ID>", "sold per day, sale rate, listings up, days to clear" },
   } },
   { "posts", "", "how your posts sold, by undercut" },
+  { "ledger", "[days||own on||off]", "your own record of sales, buys and gold", detail = {
+    { "/meio ledger [days]", "totals for the last 30 days (or days), and what TSM's "
+      .. "accounting added at login" },
+    { "/meio ledger own on||off", "prices and history read your record even with TSM",
+      "ledgerOwn" },
+  } },
   { "snipe", "[on||off||add||list...]", "deal alarms and the AH tab's Sniper", detail = {
     { "/meio snipe", "settings and every subcommand" },
     { "/meio snipe add <item> <max>", "alarm when it's up at or under max, e.g. 5g or 50s" },
@@ -365,6 +392,16 @@ M.commands.tooltips = function(rest)
   M.Print("item and trainer tooltips " .. M.OnOff(M.toggles.tooltips()))
 end
 
+M.commands.lowprice = function(rest)
+  if rest == "on" or rest == "off" then M.db.lowPrice = rest == "on" end
+  M.Print("low price warning under Post " .. M.OnOff(M.toggles.lowPrice()))
+end
+
+M.commands.arrows = function(rest)
+  if rest == "on" or rest == "off" then M.db.arrows = rest == "on" end
+  M.Print("trainer and vendor arrows " .. M.OnOff(M.toggles.arrows()))
+end
+
 M.commands.ahdetail = function(rest)
   if rest == "on" or rest == "off" then M.db.ahDetail = rest == "on" end
   M.Print("full tooltips at the auction house " .. M.OnOff(M.toggles.ahDetail()))
@@ -397,4 +434,11 @@ SlashCmdList.MEIONOMICS = function(msg)
   if fn then return fn(rest) end
   M.Print(('unknown command "%s"'):format(cmd))
   Help()
+end
+
+-- MeioHub's launcher shows this on hover; neither addon needs the other
+_G.MeioHubSummaries = _G.MeioHubSummaries or {}
+_G.MeioHubSummaries.Meionomics = function()
+  local n = M.db and M.Craft and M.Craft.QueueCount() or 0
+  return n > 0 and ("%d crafts queued"):format(n) or "Queue empty"
 end

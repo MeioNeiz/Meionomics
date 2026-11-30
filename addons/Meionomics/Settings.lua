@@ -81,6 +81,13 @@ local function Register()
       function() if M.CraftUI then M.CraftUI.AltsChanged() end end)
   end
 
+  local arrows = Settings.RegisterAddOnSetting(category, "MEIONOMICS_ARROWS", "arrows", M.db,
+    Settings.VarType.Boolean, "Route arrows", false)
+  Settings.CreateCheckbox(category, arrows, "A route step you haven't learnt names the nearest "
+    .. "trainer or pattern vendor, and Alt+right-click points the arrow there (Meio Map, "
+    .. "TomTom or the map pin). Vendor-bought mats name their nearest vendor; a click points "
+    .. "there (/meio arrows on||off).")
+
   Header("Worth window", "What every item is worth, per character and place. /meio worth "
     .. "opens it anywhere.")
   Toggle("WORTH_BANK", function() return M.db.worth end, "bank", nil,
@@ -102,6 +109,11 @@ local function Register()
   Toggle("AUTO_PRICE", db, "autoPrice", true, "Sell tab prices", "Sell tab prices from "
     .. "Meionomics: fills the price from its rules, with a line saying which rule set it. A "
     .. "price you type is never replaced (/meio autoprice on||off).")
+  local low = Settings.RegisterAddOnSetting(category, "MEIONOMICS_LOW_PRICE", "lowPrice", M.db,
+    Settings.VarType.Boolean, "Low price warning", false)
+  Settings.CreateCheckbox(category, low, "A red line under Post on Blizzard's Sell tab when "
+    .. "the price is far under the item's usual price (one cheap listing can set Blizzard's "
+    .. "default) or nets less than a vendor pays. Post still works (/meio lowprice on||off).")
   Toggle("HISTORY", db, "history", nil, "Price history", "Price history beside the auction "
     .. "window: picking an item in the AH (Blizzard's or TSM's) shows its prices and sell "
     .. "chances (/meio history on||off). /meio history <item> shows it anywhere.")
