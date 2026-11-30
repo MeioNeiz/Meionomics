@@ -1,6 +1,6 @@
 {
   "title": "Meionomics",
-  "summary": "Cheapest skill-ups from your AH prices, for Legacy points too; plus what sells.",
+  "summary": "Cheapest skill-ups from your AH prices, for Legacy points too; plus cheap gear upgrades.",
   "cfCategory": "Professions",
   "cfExtra": [
     "Auction & Economy"
@@ -49,6 +49,11 @@
       "file": "sell.png",
       "title": "Sell",
       "description": "Bag items priced to sell within a day, posted one click at a time"
+    },
+    {
+      "file": "bis.png",
+      "title": "Cheap gear upgrades",
+      "description": "The best upgrade on the AH for each slot, scored by Forever Leveling BiS: gain over what you wear, price and price per point"
     },
     {
       "file": "flips.png",

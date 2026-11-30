@@ -2,7 +2,7 @@
 
 The cheapest way to level your professions in WoW Forever, from your own Auction House's
 prices: each crafting profession to 300 is three Legacy points, for less gold than the
-guides. Plus what to craft for profit, what to sell and what to buy.
+guides. Plus what to craft for profit, what to sell, what to buy and cheap gear upgrades.
 
 ## The cheapest way to level your professions
 
@@ -74,8 +74,21 @@ price.
 ![Sell: bag items with the price to post at, the cheapest listing, the deposit and the
 chance it sells](docs/sell.png)
 
-Also: Browse (deals below market or vendor price), Patterns worth learning and BiS
-upgrades.
+New, off at first (`/meio lowprice on`): a warning under Post when your price is 40% or more
+under the usual price, or nets less than a vendor pays. It never blocks Post.
+
+Also: Browse (deals below market or vendor price) and Patterns worth learning.
+
+## Cheap gear upgrades
+
+Which gear on the AH is worth buying? **BiS upgrades** scans the armour and weapons you can
+use and lists the best of each slot, with how much it beats what you wear, its price and
+the price per point of gain. Needs Forever Leveling BiS, which scores the gear;
+items on its wish list are starred.
+
+![BiS upgrades for a level 30 Warlock: one upgrade per slot from the AH, each with its gain
+over the worn item, price, price per point and seller; Necrotic Wand +46.5 for 3g 32s and
+Swinetusk Shank +41.5 for 4g 68s](docs/bis.png)
 
 ## Flips
 
