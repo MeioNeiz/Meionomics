@@ -1,5 +1,39 @@
 # Meionomics
 
+## 1.7.0
+
+- Buying stackable goods is stricter: if the auction house quotes any price but the one on the
+  button, nothing is bought and the item is searched again (up to 10% more used to be paid).
+  The Shopping button shows the exact price, copper included
+- Buyout on a stackable item in Browse and Sniper now opens Blizzard's own window with the
+  quantity and total first (it used to buy the whole row at once)
+- When the auction house is slow or never answers, a purchase is no longer offered twice
+  If an answer never comes, buying stackable goods here waits until you log out and in
+  (Blizzard's Buy tab still works)
+- The Sell key posts the row you selected, as the button says; double-clicking a row that
+  can't be bought or posted no longer acts on the next one
+- Sell tab: if the item in the box moves in your bags, another one is put in at your price;
+  if a different item took its place, the box is emptied. After Create Auction, a line says
+  when the post is waiting, refused or may have been dropped
+- Blizzard's price warning on its Sell tab no longer disappears while Sell from bags waits for
+  a confirm
+- Changing the auction length or reading the prices again while the auction house asks to
+  confirm a price drops the question, so an old price can't go up
+- Sniper lists likely deals as it sweeps, in grey until their auctions are read, and searches
+  pause while you are on another tab
+- Pressing Shift over an item tooltip no longer redraws it in a fight, where that could raise an
+  error; hover the item again for the full details
+- The Profit list rebuilds less often while you craft a batch: it could freeze the game for a
+  moment on every craft
+- The shopping list keeps buying from auctions still up when the last scan had fewer
+- New, off by default (/meio searches on): saved searches on the search box, with TSM's added
+  once, and Buy several: one item across sellers, cheapest first, never over the price each
+  you set
+- New, off by default (/meio postcheck on): Sell from bags lists the items you usually post
+  first, and a price far under usual needs a second press
+- New, off by default (/meio sellgear on, or Settings): Sell junk also takes gear Leveling BiS
+  has no use for
+
 ## 1.6.0
 
 - Routes count the skill points from crafting a step's own mats (powder, bolts) and the time

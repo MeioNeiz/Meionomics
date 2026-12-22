@@ -15,7 +15,6 @@ local CAP = 1.5
 -- vendor goods: once listings at or under the vendor price run out, ones up to this x it are
 -- picked too ("over vendor"): a few thread aren't worth the trip
 local VENDOR_OVER = 5
-local BUY_WAIT = 10   -- seconds without an answer: the purchase is given up on
 
 local plan = { want = {}, order = {}, short = {}, picked = 0, cost = 0 }
 local buying   -- the row being bought
@@ -88,7 +87,12 @@ local function Pick(list, left)
   return picks or {}, 0
 end
 
+local listed = {}
 local function Plan(rows)
+  wipe(listed)
+  for _, r in ipairs(rows) do
+    if B.CanBuy(r) then listed[r.itemID] = (listed[r.itemID] or 0) + r.qty end
+  end
   plan.want, plan.order = ToBuy()
   plan.short, plan.picked, plan.cost = {}, 0, 0
   local byItem = {}
@@ -185,82 +189,40 @@ end
 
 local function Label(r)
   local qty, cost = Amount(r)
-  return ("Buy %d %s  %s"):format(qty, r.name, M.Money(cost))
+  return ("Buy %d %s  %s"):format(qty, r.name, B.Exact(cost))
 end
 
 ------------------------------------------------------------------------------ Buying
--- the server sold the cheapest units: off the rows in price order, the rest of a listing stays
--- up for a later buy (more queued) without a new search
-local function TakeCommodity(itemID, qty)
-  local rows = B.state.rows
-  local listed = {}
-  for _, x in ipairs(rows) do
-    if x.itemID == itemID and not x.mine then listed[#listed + 1] = x end
-  end
-  table.sort(listed, function(a, b) return a.unit < b.unit end)
-  for _, x in ipairs(listed) do
-    if qty <= 0 then break end
-    local n = math.min(x.qty, qty)
-    x.qty, qty = x.qty - n, qty - n
-  end
-  for i = #rows, 1, -1 do
-    if rows[i].qty <= 0 then
-      if B.state.selected == rows[i] then B.state.selected = nil end
-      table.remove(rows, i)
-    end
-  end
-end
-
 function S.Buy(r)
-  if buying or not (r and B.CanBuy(r)) then return end
+  if buying or B.Bidding() or not (r and B.CanBuy(r)) then return end
   local qty, cost = Amount(r)
   if GetMoney() < cost then return M.Print("not enough gold for " .. Label(r)) end
   if r.commodity then
     buying = r
-    B.BuyCommodity(r.itemID, qty, cost, function(ok)
+    -- the rest of a listing stays up for a later buy (more queued) without a new search
+    local sent = B.BuyCommodity(r.itemID, qty, cost, function(ok)
       buying = nil
       if not ok then return end
       C.AddBought(r.itemID, qty)
-      TakeCommodity(r.itemID, qty)
+      B.TakeUnits(r.itemID, qty)
+      -- the rest of a selected listing isn't what was asked for
+      B.state.selected = nil
       if M.CraftUI then M.CraftUI.RefreshSoon() end
     end)
+    if not sent then buying = nil end
     return
   end
   buying = r
-  B.state.buying = r.auctionID
-  C_AuctionHouse.PlaceBid(r.auctionID, r.buyout)
-  C_Timer.After(BUY_WAIT, function()
-    if buying == r then
-      buying, B.state.buying = nil, nil
-      B.Refresh()
-    end
+  B.Bid(r, function(bought)
+    buying = nil
+    if not bought then return end
+    C.AddBought(r.itemID, r.qty)
+    if M.CraftUI then M.CraftUI.RefreshSoon() end
   end)
-  B.Refresh()
 end
 
--- AuctionBrowse's own handler (registered first) has already taken the row off
-M.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
-  local r = buying
-  if not (r and r.auctionID == auctionID) then return end
-  buying = nil
-  C.AddBought(r.itemID, r.qty)
-  if M.CraftUI then M.CraftUI.RefreshSoon() end
-  B.Refresh()
-end)
-
--- bought by someone else first, or the server said no: drop the row, the plan moves on
-pcall(M.On, "AUCTION_HOUSE_SHOW_ERROR", function()
-  local r = buying
-  if not r or r.commodity then return end
-  buying, B.state.buying = nil, nil
-  for i, x in ipairs(B.state.rows) do
-    if x == r then table.remove(B.state.rows, i) break end
-  end
-  B.Refresh()
-end)
-
 M.On("AUCTION_HOUSE_CLOSED", function()
-  buying, searched = nil, nil
+  searched = nil
   wipe(skipped)
   if M.CraftUI then M.CraftUI.RefreshSoon() end
 end)
@@ -272,6 +234,14 @@ end)
 local function AHOpen()
   local ah = AuctionHouseFrame
   return ah and ah:IsShown() and B.panel and ah
+end
+
+-- These rows already exclude our purchases. Without rows, let a new search check
+-- the supply when pending purchases would otherwise cut the queue short.
+function S.Listed(id)
+  if not AHOpen() then return end
+  if B.state.view == "shopping" and searched and listed[id] then return listed[id] end
+  if C.BoughtPending(id) > 0 then return false end
 end
 
 function S.Search()
@@ -316,6 +286,11 @@ function S.Step(shop)
   if buying then return "Buying " .. buying.name .. "...", false end
   local r = S.Next()
   if r then return Label(r), true, function() S.Buy(r) end end
+  for _, id in ipairs(order) do
+    if not listed[id] and C.BoughtPending(id) > 0 then
+      return "Search again for " .. Name(id), true, S.Open
+    end
+  end
 end
 
 ------------------------------------------------------------------------------ The view
@@ -456,10 +431,20 @@ B.VIEWS.shopping = {
     return C.QueueCount() == 0 and "Nothing queued in /meio craft" or "Nothing to buy here"
   end,
   action = {
+    takes = B.CanBuy,
     text = function(sel)
       if buying then return "Buying..." end
       local r = (sel and B.CanBuy(sel)) and sel or S.Next()
-      return r and Label(r) or "Nothing to buy"
+      if not r then return "Nothing to buy" end
+      -- a long name would run under Skip: how many and the exact price always show
+      local f, label = B.panel, Label(r)
+      f.action:SetText(label)
+      local edge, right = f.filters.shopping.skip:GetRight(), f.action:GetRight()
+      if edge and right and f.action:GetTextWidth() + 30 > right - edge then
+        local qty, cost = Amount(r)
+        return ("Buy %d for %s"):format(qty, B.Exact(cost))
+      end
+      return label
     end,
     enabled = function(sel)
       return not buying and ((sel and B.CanBuy(sel)) or S.Next() ~= nil)

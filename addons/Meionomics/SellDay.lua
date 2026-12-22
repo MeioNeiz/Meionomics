@@ -406,10 +406,11 @@ end
 local trends = {}
 -- { level (price now), slope (log per day), s, n, span, g (daily fall), ready } or nil
 function SD.Trend(itemID)
-  local pts = SD.Visits(itemID)
-  local key = #pts .. ":" .. (pts[#pts] and pts[#pts].t or 0) .. ":" .. math.floor(M.Now() / 60)
+  -- A.Scans hands out the same rows until the item's history changes
+  local rows, minute = A.Scans(itemID), math.floor(M.Now() / 60)
   local c = trends[itemID]
-  if c and c.key == key then return c.v end
+  if c and c.rows == rows and c.minute == minute then return c.v end
+  local pts = SD.Visits(itemID)
   local v
   if #pts >= 3 then
     while #pts > 120 do table.remove(pts, 1) end
@@ -426,7 +427,7 @@ function SD.Trend(itemID)
       span = span, g = math.max(0, 1 - math.exp(slope)),
       ready = #pts >= FLAG_VISITS and span >= FLAG_SPAN, pts = pts }
   end
-  trends[itemID] = { key = key, v = v }
+  trends[itemID] = { rows = rows, minute = minute, v = v }
   return v
 end
 
@@ -482,10 +483,9 @@ local jumps = {}
 -- run's first visit), sold (units gone between scans at the new level); nil once JUMP_SOLD go
 function SD.Jump(itemID, comp)
   if not (comp and comp > 0) then return nil end
-  local rec = Realm() and Realm().items[itemID]
-  local key = (rec and rec.sc or "") .. comp .. ":" .. math.floor(M.Now() / 60)
+  local rows, minute = A.Scans(itemID), math.floor(M.Now() / 60)
   local c = jumps[itemID]
-  if c and c.key == key then return unpack(c.v) end
+  if c and c.rows == rows and c.comp == comp and c.minute == minute then return unpack(c.v) end
   local pts = SD.Visits(itemID)
   local function Base(k)
     local ys = {}
@@ -511,7 +511,7 @@ function SD.Jump(itemID, comp)
     end
     if sold < JUMP_SOLD then v = { math.floor(math.exp(base)), since, sold } end
   end
-  jumps[itemID] = { key = key, v = v }
+  jumps[itemID] = { rows = rows, comp = comp, minute = minute, v = v }
   return unpack(v)
 end
 

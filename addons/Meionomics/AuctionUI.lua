@@ -217,6 +217,8 @@ local function ShowPanel(sf)
     floor = sf.meioFloor })
 end
 
+local RecoverSoon -- Lost slot, below
+
 -- after Blizzard's own pick (UpdatePriceSelection runs on drop-in and on every search answer)
 local function OnPriceSelection(sf)
   local loc, key = sf:GetItem(), sf.listDisplayedItemKey
@@ -228,6 +230,11 @@ local function OnPriceSelection(sf)
   end
   local itemID = C_Item.GetItemID(loc)
   local vkey = A.Key(C_Item.GetItemLink(loc))
+  -- the same slot with something else in it: not a new pick, the box still has the old price
+  if sf.meioLoc == loc and sf.meioLocKey and vkey and sf.meioLocKey ~= vkey then
+    return RecoverSoon()
+  end
+  sf.meioLoc, sf.meioLocKey = loc, vkey
   if sf.meioItem ~= itemID or sf.meioKey ~= vkey then
     sf.meioItem, sf.meioPrice, sf.meioLive, sf.meioFloor = itemID, nil, nil, nil
     sf.meioKey, sf.meioTyped, sf.meioSuggest = vkey, nil, nil
@@ -315,6 +322,12 @@ end
 -- switching between the two Sell frames hides one around when the other gets the item: close
 -- the panel only if neither holds one once that has settled
 local function OnSellHide(self)
+  -- Blizzard's price question stays open over the other tab, and its Accept lists whatever is
+  -- in the bag slot by then
+  if self.pendingPost then
+    self.pendingPost = nil
+    if StaticPopup_Hide then StaticPopup_Hide("AUCTION_HOUSE_POST_WARNING") end
+  end
   self.meioItem, self.meioKey = nil, nil
   if self.meioWarn then self.meioWarn:Hide() end
   C_Timer.After(0, function()
@@ -393,6 +406,210 @@ if C_AuctionHouse.ConfirmPostItem then
 end
 M.On("AUCTION_HOUSE_CLOSED", function() wipe(his) end)
 
+------------------------------------------------------------------------------ Post watch
+-- Create Auction is a throttled message: behind a scan or search in flight it waits or is
+-- dropped, and Blizzard says nothing either way. After each press, a line under the button and
+-- in chat says what happened, so a press is never silent. The watch starts before the click:
+-- the post's events can fire inside the PostItem call.
+local WATCH_WAIT = 3
+local watch -- { sf, t, queued, dropped, told }
+local lastSent
+
+local function OnEvent(event, fn)
+  if C_EventUtils and C_EventUtils.IsEventValid and not C_EventUtils.IsEventValid(event) then
+    return
+  end
+  pcall(M.On, event, fn)
+end
+
+local function Busy()
+  local realm = A.Realm()
+  local ago = realm and realm.getAllTime and M.Now() - realm.getAllTime
+  if ago and ago < 300 then
+    return ("busy: the full scan started %ds ago"):format(ago)
+  end
+  return "busy with a search or scan"
+end
+
+local function Tell(w, tone, text)
+  w.told = true
+  if w.sf == AuctionHouseFrame.ItemSellFrame and w.sf:IsVisible() then
+    Line(w.sf):SetText(C("accent", "Meionomics") .. " " .. C(tone, text))
+    Line(w.sf):Show()
+  end
+  M.Print(C(tone, text))
+end
+
+local function Sent() lastSent = GetTime() end
+hooksecurefunc(C_AuctionHouse, "PostItem", Sent)
+if C_AuctionHouse.PostCommodity then hooksecurefunc(C_AuctionHouse, "PostCommodity", Sent) end
+
+local function Check(w)
+  -- kept watching: a late answer still gets its "Posted"
+  if watch ~= w or w.dropped or w.sf.pendingPost then return end
+  if w.queued then
+    Tell(w, "warn", ("Waiting on the auction house (%s): it posts when the AH answers, no "
+      .. "need to press again"):format(Busy()))
+  else
+    Tell(w, "warn", ("No answer from the auction house yet (%s): check Auctions before "
+      .. "pressing again"):format(Busy()))
+  end
+end
+
+local function AfterClick(sf)
+  local w = watch
+  if not (w and w.sf == sf) then return end
+  if lastSent ~= w.t then
+    watch = nil
+    local _, why = sf:CanPostItem()
+    return Tell(w, "bad", "Blizzard didn't send the post"
+      .. (type(why) == "string" and ": " .. why or ""))
+  end
+  C_Timer.After(WATCH_WAIT, function() Check(w) end)
+end
+
+OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED", function()
+  if watch then watch.queued = true end
+end)
+OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", function()
+  -- a search's drop looks the same: still watched, so a post that made it says "Posted"
+  local w = watch
+  if not w then return end
+  w.dropped = true
+  Tell(w, "bad", ("The auction house may have dropped the post (%s): check Auctions, then post "
+    .. "it again"):format(Busy()))
+end)
+OnEvent("AUCTION_HOUSE_AUCTION_CREATED", function()
+  local w = watch
+  watch = nil
+  if w and w.told then Tell(w, "good", "Posted") end
+end)
+-- Blizzard's confirm box takes over; if something closed it, the press did nothing visible
+OnEvent("AUCTION_HOUSE_POST_WARNING", function()
+  local w = watch
+  watch = nil
+  if not w then return end
+  C_Timer.After(0.2, function()
+    if not w.sf.pendingPost or StaticPopup_FindVisible("AUCTION_HOUSE_POST_WARNING") then
+      return
+    end
+    Tell(w, "warn", "Blizzard asked to confirm this price, but its box was closed: press "
+      .. "Create Auction again")
+  end)
+end)
+OnEvent("AUCTION_HOUSE_POST_ERROR", function()
+  local w = watch
+  watch = nil
+  if w then Tell(w, "bad", "The auction house refused the post") end
+end)
+M.On("AUCTION_HOUSE_CLOSED", function() watch = nil end)
+
+------------------------------------------------------------------------------ Lost slot
+-- Blizzard's Sell box holds one bag slot. Once nothing in that slot can be posted (moved,
+-- sold), it caps the quantity at 0 and Create Auction stays grey, even with more of the item
+-- in the bags. Put another one in at the price in the box.
+local POST_SETTLE = 5 -- a post under way empties the slot itself, then Blizzard clears the box
+
+local function Postable(loc)
+  return loc and loc:IsValid() and C_AuctionHouse.IsSellItemValid(loc, false)
+    and C_AuctionHouse.GetAvailablePostCount(loc) > 0
+end
+
+local function Holds(loc, key)
+  return loc:IsValid() and A.Key(C_Item.GetItemLink(loc)) == key
+end
+
+local function Another(key)
+  for bag = 0, NUM_BAG_SLOTS or 4 do
+    for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+      local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
+      if Holds(loc, key) and not C_Item.IsLocked(loc) and Postable(loc) then return loc end
+    end
+  end
+end
+
+local function Recover(sf)
+  local loc = sf:GetItem()
+  local key = loc and loc == sf.meioLoc and sf.meioLocKey
+  if not (key and sf:IsVisible()) or sf.multisellInProgress then return end
+  if sf.pendingPost then
+    if not loc:IsValid() or Holds(loc, key) then return end
+    -- Blizzard's confirm would list what's in the slot now
+    sf.pendingPost = nil
+    StaticPopup_Hide("AUCTION_HOUSE_POST_WARNING")
+  end
+  local settle = lastSent and lastSent + POST_SETTLE - GetTime() or 0
+  -- (another item in the slot can't wait: a press would post it at this one's price)
+  if settle > 0 and (not loc:IsValid() or Holds(loc, key)) then
+    return C_Timer.After(settle + 0.1, RecoverSoon)
+  end
+  if Holds(loc, key) and Postable(loc) then
+    if sf.meioNone then
+      sf.meioNone = nil
+      if sf:GetQuantity() < 1 then sf.QuantityInput:SetQuantity(1) end
+      sf:UpdatePostState()
+      OnPriceSelection(sf)
+    end
+    return
+  end
+  local other = Another(key)
+  if not other and loc:IsValid() and not Holds(loc, key) then
+    -- Create Auction would list what took the slot, at the old item's price
+    sf.meioNone = nil
+    sf:SetItem(nil)
+    Line(sf):SetText(C("accent", "Meionomics") .. " " .. C("warn",
+      "Another item took that bag slot, so the box was emptied"))
+    Line(sf):Show()
+    return
+  end
+  sf.meioNone = not other or nil
+  if not other then
+    Line(sf):SetText(C("accent", "Meionomics") .. " " .. C("warn",
+      "The auction house says none of these can be posted right now"))
+    Line(sf):Show()
+    return
+  end
+  local amount = sf.PriceInput:GetAmount()
+  sf:SetItem(other)
+  if amount > 0 then
+    sf.PriceInput:SetAmount(amount)
+    sf:UpdatePostState()
+  end
+end
+
+-- a frame later: the bags and Blizzard's own handlers settle first
+function RecoverSoon()
+  local sf = AuctionHouseFrame and AuctionHouseFrame.ItemSellFrame
+  if not (sf and sf:IsVisible() and sf.meioLocKey) or sf.meioRecover then return end
+  sf.meioRecover = true
+  C_Timer.After(0, function()
+    sf.meioRecover = nil
+    Safe(Recover, sf)
+  end)
+end
+M.On("BAG_UPDATE_DELAYED", RecoverSoon)
+
+local function HookPostButtons()
+  local ah = AuctionHouseFrame
+  for _, sf in ipairs({ ah.ItemSellFrame, ah.CommoditiesSellFrame }) do
+    if sf and sf.PostButton and not sf.meioWatch then
+      sf.meioWatch = true
+      sf.PostButton:HookScript("PreClick", function()
+        -- the slot may have changed this very frame, before RecoverSoon ran
+        if sf == ah.ItemSellFrame then Safe(Recover, sf) end
+        watch = { sf = sf, t = GetTime() }
+      end)
+      sf.PostButton:HookScript("OnClick", function() Safe(AfterClick, sf) end)
+    end
+  end
+  local sf = ah.ItemSellFrame
+  if sf and not sf.meioLost then
+    sf.meioLost = true
+    hooksecurefunc(sf, "UpdatePostState", RecoverSoon)
+    sf:HookScript("OnShow", RecoverSoon)
+  end
+end
+
 -- runs alongside the Sell tab's own handler, in either order: mark, then redo the pick once
 -- Blizzard's has run (it clears the row price he clicked; before that it reads as its pick)
 M.On("ITEM_SEARCH_RESULTS_UPDATED", function(_, key)
@@ -404,9 +621,14 @@ M.On("ITEM_SEARCH_RESULTS_UPDATED", function(_, key)
   end)
 end)
 
-if C_AddOns.IsAddOnLoaded("Blizzard_AuctionHouseUI") then Hook() end
+if C_AddOns.IsAddOnLoaded("Blizzard_AuctionHouseUI") then
+  Hook()
+  HookPostButtons()
+end
 M.On("ADDON_LOADED", function(_, name)
-  if name == "Blizzard_AuctionHouseUI" then Hook() end
+  if name ~= "Blizzard_AuctionHouseUI" then return end
+  Hook()
+  HookPostButtons()
 end)
 
 M.commands.autoprice = function(rest)

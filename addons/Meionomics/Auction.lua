@@ -284,10 +284,20 @@ local SCAN_ROW = { "t", "min", "mkt", "qty", "comp", "u100", "u105", "s105", "se
 local INDEX_ROW = { "t", "pm", "n" }
 
 -- watched items' scan rows { t, min, mkt, qty, comp, u100, u105, s105 } for 14 days; min and
--- mkt 0: none up; comp and the depth (A.Depth) nil when not seen (older rows, browse rows)
+-- mkt 0: none up; comp and the depth (A.Depth) nil when not seen (older rows, browse rows).
+-- Shared and read-only: parsed once per change of the item's string (a Profit list asks for
+-- each item many times a refresh)
+local scansCache = setmetatable({}, { __mode = "k" })
+local NO_SCANS = {}
 function A.Scans(itemID)
   local rec = realmDB and realmDB.items[itemID]
-  return Scans(rec and rec.sc, SCAN_ROW)
+  local sc = rec and rec.sc
+  if not sc then return NO_SCANS end
+  local hit = scansCache[rec]
+  if hit and hit.sc == sc then return hit.rows end
+  local rows = Scans(sc, SCAN_ROW)
+  scansCache[rec] = { sc = sc, rows = rows }
+  return rows
 end
 
 -- Units that left the AH a day, from a watched item's GetAll rows (sightings skipped: a search

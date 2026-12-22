@@ -261,6 +261,7 @@ local HELP = {
       "history" },
     { "/meio history reset", "put its free window back in the middle" },
   } },
+  { "sellgear", "on||off", "Sell junk at a vendor also sells gear you've no use for", "sellGear" },
   { "arrows", "on||off", "a route's trainers and vendors: name the nearest, point the arrow",
     "arrows" },
   { "reset", "", "put the windows back where they start" },

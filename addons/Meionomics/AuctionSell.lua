@@ -25,6 +25,12 @@ local posted = {}   -- keyStr -> row as posted, this visit
 local queue = {}    -- rows still to read
 local reading       -- the row whose search is out
 local post          -- { row, args, commodity, before, confirm }
+-- whether the last post sent was ours: one from Blizzard's Sell tab while ours waits on a
+-- confirm must keep Blizzard's own warning popup
+local sending, oursLast = false, false
+local function Sent() oursLast = sending end
+hooksecurefunc(C_AuctionHouse, "PostItem", Sent)
+if C_AuctionHouse.PostCommodity then hooksecurefunc(C_AuctionHouse, "PostCommodity", Sent) end
 local held = 0      -- bag items left out for the craft queue
 
 local function Duration() return M.db.sellDuration or 2 end
@@ -118,6 +124,8 @@ local function Quote(r)
   local q = Q.Quote(r.itemID, { lowest = l.comp, mine = l.mine, deposit = each })
   q.itemID = r.itemID
   local price, tone, why = UI.Decide(q)
+  -- a second press agreed to the price it named, not to a new one
+  if r.unit ~= price then r.lowAsked = nil end
   r.q, r.unit, r.tone, r.why = q, price, tone, why
   r.comp, r.mine = q.lowest, q.mine
   r.deposit = Deposit(r, r.qty)
@@ -154,6 +162,12 @@ local function Build()
     end
   end
   for _, r in pairs(posted) do rows[#rows + 1] = r end
+  -- the selection follows its item to the new row, with its price as it is now
+  local sel = B.state.selected
+  if sel then
+    B.state.selected = nil
+    for _, r in ipairs(rows) do if r.ks == sel.ks and not r.posted then B.state.selected = r end end
+  end
   return rows
 end
 
@@ -234,6 +248,8 @@ M.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, itemID)
 end)
 
 local function Start()
+  -- prices read afresh: a price the AH asked to confirm may be another now
+  if post and post.confirm then post = nil end
   B.state.selected = nil
   B.state.rows = Build()
   B.state.text, B.state.read, B.state.items = "Sell from bags", 0, #queue
@@ -254,8 +270,22 @@ function S.Open(fresh)
 end
 
 ------------------------------------------------------------------------------ Posting
+-- the bags may have changed since: the same item ID can be another suffix, worth another price
+local function StillThere(loc, r)
+  if not (C_Item.DoesItemExist(loc) and C_Item.GetItemID(loc) == r.itemID) then return false end
+  local key = C_AuctionHouse.GetItemKeyFromItem(loc)
+  return not key or KeyStr(key) == r.ks
+end
+
 local function Label(r)
   return ("Post %d at %s"):format(r.qty, M.Money(r.unit))
+end
+
+-- the bags as they are now; items not read yet get read
+local function Rebuild()
+  B.state.rows = Build()
+  B.Refresh()
+  if #queue > 0 and not reading then ReadNext() end
 end
 
 local function EndPost(ok)
@@ -268,36 +298,38 @@ local function EndPost(ok)
   else
     p.row.failed = true
   end
-  if Active() then
-    B.state.rows = Build()
-    B.Refresh()
-  end
+  if Active() then Rebuild() end
+end
+
+local function Expire(p)
+  local try = {} -- a confirm starts the wait again
+  p.try = try
+  C_Timer.After(POST_WAIT, function()
+    if post == p and p.try == try and not p.confirm then EndPost(Count(p.row.ks) < p.before) end
+  end)
 end
 
 function S.Post(sel)
   if not AHOpen() then return end
   if post and post.confirm then
-    local loc, id = post.args[1], post.row.itemID
-    -- the slot changed since the post asked for it: confirming would list another item
-    if not (C_Item.DoesItemExist(loc) and C_Item.GetItemID(loc) == id) then
+    -- another length or price since the AH asked: it was asked about the old one
+    if not StillThere(post.args[1], post.row) or post.args[2] ~= Duration()
+        or post.row.unit ~= post.unit then
       post = nil
-      B.state.rows = Build()
-      return B.Refresh()
+      return Rebuild()
     end
     local fn = post.commodity and C_AuctionHouse.ConfirmPostCommodity
       or C_AuctionHouse.ConfirmPostItem
-    post.confirm = false
-    fn(unpack(post.args, 1, 5))
+    local p = post
+    p.confirm = false
+    fn(unpack(p.args, 1, 5))
+    if not p.confirm then Expire(p) end
     return B.Refresh()
   end
   if post or reading then return end
   local r = (sel and CanPost(sel)) and sel or S.NextRow()
   if not r then return end
-  -- the bags may have changed since the list was made
-  if not (C_Item.DoesItemExist(r.loc) and C_Item.GetItemID(r.loc) == r.itemID) then
-    B.state.rows = Build()
-    return B.Refresh()
-  end
+  if not StillThere(r.loc, r) then return Rebuild() end
   -- S.Guard (AuctionPostCheck.lua): a price far under usual takes a second press
   local why = S.Guard and S.Guard(r)
   if why and not r.lowAsked then
@@ -312,14 +344,20 @@ function S.Post(sel)
   else
     args, fn = { r.loc, Duration(), r.qty, nil, r.unit }, C_AuctionHouse.PostItem
   end
-  local p = { row = r, args = args, commodity = r.commodity, before = Count(r.ks) }
+  local p = { row = r, args = args, unit = r.unit, commodity = r.commodity,
+    before = Count(r.ks) }
   post = p
   r.glow = true
-  local needs = fn(unpack(args, 1, 5))
+  sending = true
+  local ok, needs = pcall(fn, unpack(args, 1, 5))
+  sending = false
+  if not ok then
+    post, r.glow = nil, nil
+    geterrorhandler()(needs)
+    return B.Refresh()
+  end
   if needs then p.confirm = true end
-  C_Timer.After(POST_WAIT, function()
-    if post == p and not p.confirm then EndPost(Count(r.ks) < p.before) end
-  end)
+  Expire(p)
   B.Refresh()
 end
 
@@ -333,7 +371,7 @@ function S.Next()
     return
   end
   if not (B.panel:IsShown() and Active()) then return S.Open() end
-  S.Post()
+  S.Post(B.state.selected)
 end
 
 local function SkipTarget()
@@ -350,6 +388,7 @@ function S.Skip()
     post = nil
   end
   skipped[r.ks] = not skipped[r.ks] or nil
+  if skipped[r.ks] then B.state.selected = nil end
   B.Refresh()
 end
 
@@ -358,17 +397,22 @@ local function HidePopup()
 end
 
 -- Blizzard's popup shows from its own handler, which may run after ours: hidden next frame too
-pcall(M.On, "AUCTION_HOUSE_POST_WARNING", function()
+local function OnWarning()
   if not post then return end
   post.confirm = true
   HidePopup()
   C_Timer.After(0, HidePopup)
   B.Refresh()
+end
+-- fired inside our PostItem call, or after: by then the hook has said whose it was
+pcall(M.On, "AUCTION_HOUSE_POST_WARNING", function()
+  if sending then return OnWarning() end
+  C_Timer.After(0, function() if oursLast then OnWarning() end end)
 end)
 pcall(M.On, "AUCTION_HOUSE_POST_ERROR", function() if post then EndPost(false) end end)
 pcall(M.On, "AUCTION_HOUSE_SHOW_ERROR", function() if post then EndPost(false) end end)
 pcall(M.On, "AUCTION_HOUSE_AUCTION_CREATED", function()
-  if post and not post.confirm then EndPost(true) end
+  if post and (sending or oursLast) and not post.confirm then EndPost(true) end
 end)
 M.On("BAG_UPDATE_DELAYED", function()
   if post and not post.confirm and Count(post.row.ks) < post.before then
@@ -410,6 +454,12 @@ local function PlanOf(r)
   return "none"
 end
 
+local function Keep(r)
+  if M.db.sellShowAll then return true end
+  local p = r.plan
+  return p ~= "vendor" and p ~= "none" and p ~= "hold"
+end
+
 local function Prepare(rows)
   local nextRow
   for _, r in ipairs(rows) do
@@ -421,12 +471,9 @@ local function Prepare(rows)
     r.planRank = PLAN[r.plan][1]
     if S.Mark then S.Mark(r) end
   end
-end
-
-local function Keep(r)
-  if M.db.sellShowAll then return true end
-  local p = r.plan
-  return p ~= "vendor" and p ~= "none" and p ~= "hold"
+  -- a row Show all no longer lists can't be posted by the key
+  local sel = B.state.selected
+  if sel and not (sel.plan and Keep(sel)) then B.state.selected = nil end
 end
 
 local function Counts()
@@ -621,6 +668,10 @@ B.VIEWS.sell = {
       n == 1 and "" or "s")
   end,
   action = {
+    takes = function(r)
+      if post then return post.confirm and post.row.ks == r.ks end
+      return CanPost(r)
+    end,
     text = function(sel)
       if post and post.confirm then return "Confirm: post " .. Name(post.row) end
       if post then return "Posting..." end

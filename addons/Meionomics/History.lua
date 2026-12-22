@@ -1096,8 +1096,8 @@ M.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", WarmItemKeys)
 local prevOnLoad = M.OnLoad
 function M.OnLoad()
   if prevOnLoad then prevOnLoad() end
-  if type(TSMLocalAuctionSelect) == "table" then
-    table.insert(TSMLocalAuctionSelect.callbacks, OnSelect)
+  if type(_G.TSMLocalAuctionSelect) == "table" then
+    table.insert(_G.TSMLocalAuctionSelect.callbacks, OnSelect)
   end
 end
 
@@ -1124,7 +1124,7 @@ M.commands.history = function(rest)
       .. "/meio history on||off - beside the auction window (now "
       .. (M.db.history == false and "off" or "on") .. "); /meio history reset - put the window "
       .. "back"
-      .. (type(TSMLocalAuctionSelect) == "table" and "" or " (TSM hook missing: patch 16)"))
+      .. (type(_G.TSMLocalAuctionSelect) == "table" and "" or " (TSM hook missing: patch 16)"))
   end
   closedByUser = false
   local ah = AuctionHouseFrame and AuctionHouseFrame:IsShown() and AuctionHouseFrame

@@ -77,6 +77,13 @@ chance it sells](docs/sell.png)
 New, off at first (`/meio lowprice on`): a warning under Post when your price is more than 40%
 under the usual price, or nets less than a vendor pays. It never blocks Post.
 
+Off at first (`/meio searches on`): saved searches on the tab's search box, and **Buy
+several**, which buys one item across sellers, cheapest first, never over the price each you
+set. A changed price cancels the purchase.
+
+Off at first (`/meio postcheck on`): Sell lists the items you usually post first, and a price
+far under usual needs a second press.
+
 Also: Browse (deals below market or vendor price) and Patterns worth learning.
 
 ## Cheap gear upgrades
@@ -107,7 +114,8 @@ what it sells for and the profit per craft](docs/flips.png)
 - **Tooltips**: best way to sell an item (AH, vendor, disenchant, craft), sales a day, how
   many you and your alts have; quest reward values
 - **Worth window**: what every character's bags, bank, gear, mail and auctions are worth
-- **Merchants**: buy the queue's materials, sell junk (never gear), one click each
+- **Merchants**: buy the queue's materials, sell junk (never gear, unless you turn on
+  `/meio sellgear`), one click each
 
 Hover any row for details; hold Shift for the full breakdown.
 

@@ -316,7 +316,7 @@ end
 -- recorded trainer fees near a requirement: the median, for trainer recipes not seen yet.
 -- Professions only: class trainer spells are recorded too (req 0, gold), and set every
 -- low recipe at 54s
-function C.EstFee(prof, learn)
+local function EstFee(prof, learn)
   local fees, crafts = {}, C.Lines()
   for _, rec in pairs(R.All()) do
     local t = rec.train
@@ -332,6 +332,14 @@ function C.EstFee(prof, learn)
   local n = same > 0 and same or #fees
   return fees[math.ceil(n / 2)][2]
 end
+-- kept per R.ResetCache pass: each unrecorded recipe of a list asks
+local feeCache = {}
+function C.EstFee(prof, learn)
+  local ck = prof .. ":" .. learn
+  if feeCache[ck] == nil then feeCache[ck] = EstFee(prof, learn) end
+  return feeCache[ck]
+end
+R.OnUpdate(function() wipe(feeCache) end)
 
 -- what learning a recipe costs -> cost, from ("trainer" | "pattern" | "held"), estimated.
 -- 0 when known or the pattern is already held; trainer fee once visited, else the pattern's
@@ -369,6 +377,7 @@ local resetCache = R.ResetCache
 function R.ResetCache()
   resetCache()
   wipe(haves)
+  wipe(feeCache)
 end
 
 function C.Have(itemID)
@@ -930,6 +939,10 @@ end
 local LISTED_FRESH = 6 * 3600
 local function UpNow(id)
   if P.VendorBuy(id) then return false end
+  if M.AuctionShop then
+    local live = M.AuctionShop.Listed(id)
+    if live ~= nil then return live end
+  end
   local s = P.SellRate(id)
   if not (s and (s.listed or 0) > 0) or s.age and s.age > LISTED_FRESH then return false end
   return math.max(0, s.listed - C.BoughtSince(id, s.t))

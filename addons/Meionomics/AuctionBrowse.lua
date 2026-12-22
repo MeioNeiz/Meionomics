@@ -157,71 +157,342 @@ function B.CanBuy(r) return r and r.auctionID and r.buyout and not r.mine and tr
 -- Stackable goods are commodities on Forever's AH (TSM treats them so too): SendSearchQuery is
 -- answered by COMMODITY_SEARCH_RESULTS_UPDATED, and they're bought by quantity, cheapest
 -- first, not by auction. StartCommoditiesPurchase (needs a click) gets the server's quote,
--- then ConfirmCommoditiesPurchase buys; a quote over expect x QUOTE_SLACK (sold meanwhile) is
--- cancelled instead and the item searched again.
-local QUOTE_SLACK = 1.1
+-- then ConfirmCommoditiesPurchase buys. Any quote but the price on the button cancels.
+-- The quote and purchase events don't say which item they're for: a late quote for something
+-- else must not confirm ours. So one purchase at a time, none while a request or purchase
+-- (ours, Blizzard's dialog, another addon) is unanswered, however long, and the price has to
+-- match to the copper. A confirmed purchase without an answer may have gone through: it counts
+-- as bought once the AH is reopened or the UI reloaded. A new login is a new connection: no old
+-- answer can reach it.
 local QUOTE_WAIT = 10
-local commodity   -- { itemID, qty, expect, done = fn(ok, c) }
+local LATE_WAIT = 60 -- how long an unanswered request keeps Blizzard's own dialog shut
+-- { itemID, qty, expect, done = fn(ok, c), check = fn(), confirmed, oks, fails }
+local commodity
+local unanswered, lastStart, starting, confirming = 0, 0, false, false
+local others = 0 -- confirmed purchases that aren't `commodity`, without a result yet
+local opening, dialog -- a row bought through Blizzard's dialog: being opened, open
 
 function B.Commodity() return commodity end
 
-local function EndCommodity(ok)
+-- copper always shown, for a price about to be paid (M.Money keeps two units)
+function B.Exact(c)
+  local g, rest = math.floor(c / 10000), c % 10000
+  if g == 0 then return M.Money(c) end
+  return BreakUpLargeNumbers(g) .. "|cffffd700g|r" .. (rest > 0 and (" " .. M.Money(rest)) or "")
+end
+
+-- why a commodity can't be bought right now, or nil
+local function Busy()
+  if commodity then
+    return commodity.confirmed and "still waiting for the last purchase: check your mail"
+      or "still waiting for a price"
+  end
+  if unanswered > 0 or others > 0 then
+    return "the auction house still owes an answer to an earlier purchase. If it never comes, "
+      .. "log out and in, or buy this on Blizzard's Buy tab"
+  end
+  local d = AuctionHouseFrame and AuctionHouseFrame.BuyDialog
+  if d and d:IsShown() then return "finish the purchase in Blizzard's window first" end
+end
+
+-- the server sold the cheapest units: off the item's rows in price order
+function B.TakeUnits(itemID, qty)
+  local listed = {}
+  for _, x in ipairs(state.rows) do
+    -- (only auctions: the Sell view's rows are bag items)
+    if x.itemID == itemID and x.auctionID and not x.mine then listed[#listed + 1] = x end
+  end
+  table.sort(listed, function(a, b) return a.unit < b.unit end)
+  for _, x in ipairs(listed) do
+    if qty <= 0 then break end
+    local n = math.min(x.qty, qty)
+    x.qty, qty = x.qty - n, qty - n
+  end
+  for i = #state.rows, 1, -1 do
+    if state.rows[i].qty <= 0 then
+      if state.selected == state.rows[i] then state.selected = nil end
+      table.remove(state.rows, i)
+    end
+  end
+end
+
+-- what a /reload must not forget: M.db.buyOwed { who, unanswered, others, id, qty }, id once
+-- ours is confirmed
+local function Owe()
+  local c = commodity and commodity.confirmed and commodity
+  if c or unanswered > 0 or others > 0 then
+    M.db.buyOwed = { who = UnitGUID("player"), unanswered = unanswered, others = others,
+      id = c and c.itemID or nil, qty = c and c.qty or nil }
+  else
+    M.db.buyOwed = nil
+  end
+end
+M.On("PLAYER_ENTERING_WORLD", function(_, login, reload)
+  local o = (login or reload) and M.db.buyOwed
+  if not o then return end
+  M.db.buyOwed = nil
+  if o.who ~= UnitGUID("player") then return end
+  if o.id then M.Craft.AddBought(o.id, o.qty) end
+  if not reload then return end
+  unanswered, others = o.unanswered or 0, (o.others or 0) + (o.id and 1 or 0)
+  Owe()
+end)
+
+-- keep: another purchase has replaced ours at the server, a cancel would hit that one
+local function EndCommodity(ok, keep)
   local c = commodity
   if not c then return end
   commodity = nil
-  if not ok then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+  if not ok and not keep then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+  Owe()
   if c.done then c.done(ok, c) end
   B.Refresh()
 end
 
-function B.BuyCommodity(itemID, qty, expect, done)
-  if commodity or qty <= 0 then return end
-  local c = { itemID = itemID, qty = qty, expect = expect, done = done }
-  commodity = c
-  C_AuctionHouse.StartCommoditiesPurchase(itemID, qty)
-  C_Timer.After(QUOTE_WAIT, function() if commodity == c then EndCommodity(false) end end)
-  B.Refresh()
+local function Item(c)
+  return ("%d %s"):format(c.qty, C_Item.GetItemNameByID(c.itemID) or ("item " .. c.itemID))
 end
 
+local function NoAnswer(c, confirmed)
+  if commodity ~= c or c.confirmed ~= confirmed then return end
+  if c.confirmed then
+    return M.Print(("no answer yet for %s: it may have been bought. Check your mail before "
+      .. "buying more"):format(Item(c)))
+  end
+  M.Print(("no price from the auction house for %s: not bought"):format(Item(c)))
+  EndCommodity(false)
+end
+
+-- expect: the price shown, the only one that's paid. check(): a last look, false cancels.
+-- -> true when the request went out
+function B.BuyCommodity(itemID, qty, expect, done, check)
+  if not (qty and qty > 0 and expect and expect > 0) then return end
+  local busy = Busy()
+  if busy then return M.Print(busy) end
+  local c = { itemID = itemID, qty = qty, expect = expect, done = done, check = check }
+  commodity, starting, lastStart = c, true, GetTime()
+  unanswered = 1
+  Owe()
+  local ok, err = pcall(C_AuctionHouse.StartCommoditiesPurchase, itemID, qty)
+  starting = false
+  if not ok then
+    unanswered = unanswered - 1
+    geterrorhandler()(err)
+    EndCommodity(false)
+    return
+  end
+  C_Timer.After(QUOTE_WAIT, function() NoAnswer(c) end)
+  B.Refresh()
+  return true
+end
+
+-- a purchase someone else starts replaces ours at the server. Blizzard's dialog would take our
+-- quote for its own, so it closes until ours can't come any more
+hooksecurefunc(C_AuctionHouse, "StartCommoditiesPurchase", function()
+  if starting then return end
+  local owed = unanswered > 0 and GetTime() - lastStart < LATE_WAIT
+  unanswered, lastStart = unanswered + 1, GetTime()
+  Owe()
+  -- our row's window is open and this isn't its request: Buy Now would pay the other's quote
+  local replaced = dialog and not opening
+  dialog = opening
+  if commodity and not commodity.confirmed then EndCommodity(false, true) end
+  local d = AuctionHouseFrame and AuctionHouseFrame.BuyDialog
+  if (owed or replaced) and d and d:IsShown() then
+    d:Hide()
+    M.Print("another price request came in between: not bought, try again in a minute")
+  end
+end)
+hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function()
+  if confirming then return end
+  others = others + 1
+  Owe()
+end)
+
 M.On("COMMODITY_PRICE_UPDATED", function(_, _, total)
+  unanswered = math.max(0, unanswered - 1)
+  Owe()
+  local d = dialog
+  if d then
+    -- Blizzard's window compares rounded unit prices: a few copper more on the total would be
+    -- paid but not shown. More than that its own handler shows, with a notice
+    local function Show()
+      local w = AuctionHouseFrame.BuyDialog
+      if dialog == d and w:IsShown() and w.PriceFrame:GetAmount() < total then
+        w.PriceFrame:SetAmount(total)
+      end
+    end
+    if total - AuctionHouseFrame.BuyDialog.PriceFrame:GetAmount() <= d.qty then Show() end
+    C_Timer.After(0, Show)
+  end
   local c = commodity
-  if not c or c.total then return end
-  local name = C_Item.GetItemNameByID(c.itemID) or ("item " .. c.itemID)
-  if c.expect and total > c.expect * QUOTE_SLACK then
-    M.Print(("%d %s now cost %s, not %s: not bought, searching it again"):format(c.qty, name,
-      M.Money(total), M.Money(c.expect)))
+  if not c or c.confirmed then return end
+  if total ~= c.expect or (c.check and not c.check()) then
+    M.Print(("%s now cost %s, not %s: not bought, searching it again"):format(Item(c),
+      B.Exact(total), B.Exact(c.expect)))
     EndCommodity(false)
     return B.Research(c.itemID)
   end
   if GetMoney() < total then
-    M.Print(("not enough gold for %d %s (%s)"):format(c.qty, name, M.Money(total)))
+    M.Print(("not enough gold for %s (%s)"):format(Item(c), B.Exact(total)))
     return EndCommodity(false)
   end
-  c.total = total
-  C_AuctionHouse.ConfirmCommoditiesPurchase(c.itemID, c.qty)
+  c.confirmed, confirming = true, true
+  Owe()
+  local ok, err = pcall(C_AuctionHouse.ConfirmCommoditiesPurchase, c.itemID, c.qty)
+  confirming = false
+  if not ok then geterrorhandler()(err) end
+  C_Timer.After(QUOTE_WAIT, function() NoAnswer(c, true) end)
 end)
-M.On("COMMODITY_PRICE_UNAVAILABLE", function() EndCommodity(false) end)
-M.On("COMMODITY_PURCHASE_SUCCEEDED", function() EndCommodity(true) end)
-M.On("COMMODITY_PURCHASE_FAILED", function() EndCommodity(false) end)
+M.On("COMMODITY_PRICE_UNAVAILABLE", function()
+  unanswered = math.max(0, unanswered - 1)
+  Owe()
+  local c = commodity
+  if not c or c.confirmed then return end
+  EndCommodity(false)
+  B.Research(c.itemID)
+end)
+-- a result, whoever's it is. Ours isn't told apart from others' still open: once all are in, all
+-- the same way settles it, else ours counts as bought
+local function Result(ok)
+  local c = commodity
+  if not (c and c.confirmed) then
+    others = math.max(0, others - 1)
+    Owe()
+    return false
+  end
+  local key = ok and "oks" or "fails"
+  c[key] = (c[key] or 0) + 1
+  if others > 0 then
+    others = others - 1
+    Owe()
+    return true
+  end
+  if c.oks and c.fails then
+    M.Print(("one of two purchases failed: %s counted as bought, check your mail"):format(
+      Item(c)))
+  end
+  EndCommodity(c.oks ~= nil)
+  if not c.oks then B.Research(c.itemID) end
+  return true
+end
+M.On("COMMODITY_PURCHASE_SUCCEEDED", function()
+  if Result(true) then return end
+  local d = dialog
+  dialog = nil
+  if not d then return end
+  B.TakeUnits(d.itemID, d.qty)
+  B.Refresh()
+end)
+M.On("COMMODITY_PURCHASE_FAILED", function() Result(false) end)
 
--- Blizzard's own buyout: its confirmation popup with the amount, then PlaceBid on Accept;
--- a commodity row buys its quantity (the cheapest units, so never dearer than the row)
+-- closed before the quote: cancelled. Closed after the confirm: a late answer still counts,
+-- and the item's rows go, as they may be bought
+M.On("AUCTION_HOUSE_CLOSED", function()
+  dialog = nil
+  local c = commodity
+  if not c then return end
+  if not c.confirmed then return EndCommodity(false) end
+  for i = #state.rows, 1, -1 do
+    if state.rows[i].itemID == c.itemID and state.rows[i].auctionID then
+      if state.selected == state.rows[i] then state.selected = nil end
+      table.remove(state.rows, i)
+    end
+  end
+end)
+M.On("AUCTION_HOUSE_SHOW", function()
+  local c = commodity
+  if not c then return end
+  M.Print(("the auction house never answered for %s: counted as bought, check your mail before "
+    .. "buying more"):format(Item(c)))
+  others = others + 1 -- its answer must not pass for the next purchase's
+  EndCommodity(true)
+end)
+
+------------------------------------------------------------------------------ Bids
+-- An auction bought without Blizzard's popup (the Shopping and Buy several buttons name the
+-- price): one at a time, until its answer. An error event doesn't say whose it is, and an
+-- answer can go missing: the money tells whether it was paid.
+local BID_WAIT, ERROR_WAIT = 10, 1
+local bid -- { r, id, before, last, income, done = fn(bought) }
+
+function B.Bidding() return bid ~= nil end
+
+local function EndBid(bought)
+  local d = bid
+  bid, state.buying = nil, nil
+  if state.selected == d.r then state.selected = nil end
+  for i, x in ipairs(state.rows) do
+    if x == d.r then table.remove(state.rows, i) break end
+  end
+  d.done(bought)
+  B.Refresh()
+end
+
+-- any gold gone counts: a sale collected meanwhile hides part of the price
+local function Paid(d) return GetMoney() < d.before end
+M.On("PLAYER_MONEY", function()
+  local d = bid
+  if not d then return end
+  local now = GetMoney()
+  d.income = d.income or now > d.last
+  d.last = now
+end)
+
+function B.Bid(r, done)
+  if bid then return end
+  local d = { r = r, id = r.auctionID, before = GetMoney(), last = GetMoney(), done = done }
+  bid, state.buying = d, r.auctionID
+  C_AuctionHouse.PlaceBid(r.auctionID, r.buyout)
+  C_Timer.After(BID_WAIT, function()
+    if bid ~= d then return end
+    M.Print(("no answer for %s: counted as bought, check your mail"):format(r.name))
+    EndBid(true)
+  end)
+  B.Refresh()
+end
+
+pcall(M.On, "AUCTION_HOUSE_SHOW_ERROR", function()
+  local d = bid
+  if not d or d.failing then return end
+  d.failing = true
+  C_Timer.After(ERROR_WAIT, function()
+    if bid ~= d then return end
+    if Paid(d) then return EndBid(true) end
+    -- gold came in too: it can hide the price, so wait for the answer (BID_WAIT)
+    if not d.income then EndBid(false) end
+  end)
+end)
+
+-- Blizzard's own buyout: its window with the amount, bought only on its button. An auction:
+-- its popup, then PlaceBid. A commodity row: its quantity (the cheapest units, so never dearer
+-- than the row), and Blizzard shows a changed price before anything is paid
 function B.Buy(r)
   if not B.CanBuy(r) then return end
   if r.commodity then
-    return B.BuyCommodity(r.itemID, r.qty, r.unit * r.qty, function(ok)
-      if not ok then return end
-      for i, x in ipairs(state.rows) do
-        if x == r then table.remove(state.rows, i) break end
-      end
-      if state.selected == r then state.selected = nil end
+    local busy = Busy()
+    if busy then return M.Print(busy) end
+    opening = { itemID = r.itemID, qty = r.qty }
+    local ok, err = pcall(AuctionHouseFrame.StartCommoditiesPurchase, AuctionHouseFrame,
+      r.itemID, r.qty, r.unit, r.unit * r.qty)
+    opening = nil
+    if not ok then geterrorhandler()(err) end
+    -- without a quote Blizzard's window has no button that works
+    local d = dialog
+    C_Timer.After(QUOTE_WAIT, function()
+      local w = AuctionHouseFrame.BuyDialog
+      if not d or dialog ~= d or unanswered == 0 or not w:IsShown() then return end
+      w:Hide()
+      M.Print("no price from the auction house: not bought")
     end)
+    return
   end
   state.buying = r.auctionID
   AuctionHouseFrame:StartItemBuyout(r.auctionID, r.buyout)
 end
 
 M.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
+  if bid and bid.id == auctionID then return EndBid(true) end
   if auctionID ~= state.buying then return end
   state.buying = nil
   for i, r in ipairs(state.rows) do
@@ -286,12 +557,19 @@ end
 -- can be missed (e.g. a /reload mid-wait), so waits for either are polled too.
 local SEARCH_WAIT = 5
 local BROWSE_WAIT = 10
+-- Paused while the tab is hidden: every search spends the throttle Blizzard's own tabs wait
+-- on (a cancel, the owned list after it, a post)
 local function Next()
   local key = table.remove(state.queue, 1)
   state.current = key
   if not key then
-    state.busy = false
+    state.busy, state.paused = false, false
     B.Refresh()
+    return
+  end
+  if not (B.panel and B.panel:IsVisible()) then
+    table.insert(state.queue, 1, key)
+    state.current, state.paused = nil, true
     return
   end
   if not C_AuctionHouse.IsThrottledMessageSystemReady() then
@@ -309,7 +587,12 @@ local function Next()
   state.read = state.read + 1
   C_AuctionHouse.SendSearchQuery(key, { { sortOrder = Enum.AuctionHouseSortOrder.Price,
     reverseSort = false } }, true)
-  C_Timer.After(SEARCH_WAIT, function() if state.current == key then Next() end end)
+  -- counted: the same key can be searched again within the wait
+  state.sent = (state.sent or 0) + 1
+  local sent = state.sent
+  C_Timer.After(SEARCH_WAIT, function()
+    if state.current == key and state.sent == sent then Next() end
+  end)
   if B.panel then B.Draw() end
 end
 
@@ -318,9 +601,12 @@ local function SameKey(a, b)
     and (a.itemSuffix or 0) == (b.itemSuffix or 0)
 end
 
-local function Reset(text)
-  state.rows, state.queue, state.read, state.items = {}, {}, 0, 0
-  state.text, state.offset, state.selected, state.more = text, 0, nil, false
+-- keep: the rows (and the place in them) stay, for a view that replaces them as it reads
+local function Reset(text, keep)
+  state.queue, state.read, state.items, state.text, state.more = {}, 0, 0, text, false
+  state.waitThrottle = false -- an older search's retry would eat this one's first item
+  if keep then return end
+  state.rows, state.offset, state.selected = {}, 0, nil
   wipe(evidence)
   if B.View().OnSearch then B.View().OnSearch() end
 end
@@ -350,8 +636,8 @@ function B.Search(text, extra)
 end
 
 -- the auctions of given items (a pattern picked in the Patterns view)
-function B.SearchKeys(keys, label)
-  Reset(label)
+function B.SearchKeys(keys, label, keep)
+  Reset(label, keep)
   state.busy, state.waitBrowse = true, false
   for _, k in ipairs(keys) do state.queue[#state.queue + 1] = k end
   state.items = #keys
@@ -364,7 +650,7 @@ end
 function B.Research(itemID)
   local found
   for i = #state.rows, 1, -1 do
-    if state.rows[i].itemID == itemID then
+    if state.rows[i].itemID == itemID and state.rows[i].auctionID then
       if state.selected == state.rows[i] then state.selected = nil end
       table.remove(state.rows, i)
       found = true
@@ -449,8 +735,8 @@ end)
 
 M.On("AUCTION_HOUSE_CLOSED", function()
   state.queue, state.current, state.busy, state.waitBrowse = {}, nil, false, false
+  state.paused = false
   state.waitThrottle = false
-  commodity = nil
 end)
 
 ------------------------------------------------------------------------------ Items view
@@ -721,6 +1007,8 @@ local function Row(f, i)
   row:SetScript("OnDoubleClick", function(self)
     state.selected = self.data
     local action = B.View().action
+    -- a row the action can't take: its button would act on the next pick instead
+    if action.takes and not action.takes(self.data) then return end
     if action.enabled(self.data) then action.run(self.data) end
   end)
   row:SetScript("OnEnter", function(self)
@@ -936,7 +1224,12 @@ function B.Build(ah)
   f.statusHit = statusHit
   f.range = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   f.range:SetPoint("BOTTOMRIGHT", -6, 4)
-  f:SetScript("OnShow", B.Draw)
+  f:SetScript("OnShow", function()
+    B.Draw()
+    if not state.paused then return end
+    state.paused = false
+    Next()
+  end)
   state.sort, state.desc = B.View().sort, B.View().desc or false
   for _, fn in ipairs(B.onBuild) do fn(f) end
   return f

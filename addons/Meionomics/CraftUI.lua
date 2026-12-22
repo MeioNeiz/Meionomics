@@ -3443,8 +3443,7 @@ local function SetTabs()
   end
 end
 
-function UI.Refresh()
-  if not (frame and frame:IsShown()) then return end
+local function Rebuild()
   local prof = CurrentProfession()
   local rank, max = RankOf(prof or "")
   local what = prof and (prof .. (rank and (" %d/%d"):format(rank, max or 0) or ""))
@@ -3535,6 +3534,14 @@ function UI.Refresh()
   frame.status:SetText(UI.said and UI.said.text or Status(list))
 end
 
+local lastEnd, lastCost = 0, 0   -- GetTime() after the last rebuild, its seconds of Lua
+function UI.Refresh()
+  if not (frame and frame:IsShown()) then return end
+  local t = debugprofilestop()
+  Rebuild()
+  lastCost, lastEnd = (debugprofilestop() - t) / 1000, GetTime()
+end
+
 -- verdicts don't depend on the queue: outside the Queue view an edit only redraws
 function UI.QueueChanged()
   if not (frame and frame:IsShown()) then return end
@@ -3543,12 +3550,16 @@ function UI.QueueChanged()
   Draw(built.list, built.view)
 end
 
--- events come in bursts (a craft: bags, spellcast, recipes): one rebuild on the next frame
+-- events come in bursts (a craft: bags, spellcast, recipes): one rebuild on the next frame.
+-- A slow list (Profit on a big account: over a second) waits REFRESH_SHARE times its last
+-- cost after it, or a crafting batch froze the game on every cast
+local REFRESH_SHARE, REFRESH_MAX_WAIT = 8, 10
 local pending
 function UI.RefreshSoon()
   if pending or not (frame and frame:IsShown()) then return end
   pending = true
-  C_Timer.After(0, function()
+  local gap = math.min(REFRESH_MAX_WAIT, lastCost * REFRESH_SHARE)
+  C_Timer.After(math.max(0, lastEnd + gap - GetTime()), function()
     pending = nil
     UI.Refresh()
   end)

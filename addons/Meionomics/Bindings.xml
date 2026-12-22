@@ -11,4 +11,7 @@
   <Binding name="MEIONOMICS_SELL_NEXT" category="ADDONS">
     Meionomics.AuctionSell.Next()
   </Binding>
+  <Binding name="MEIONOMICS_BUY_NEXT" category="ADDONS">
+    Meionomics.AuctionBuyN.Next()
+  </Binding>
 </Bindings>

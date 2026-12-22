@@ -2,7 +2,8 @@
 --   Buy queue mats  the craft queue's shortfall (C.Shopping's buy column: after bags, bank,
 --                   mail and alts) of what this merchant sells; one click buys exactly that
 --   Sell junk       grey items, plus others whose Best is Vendor when the AH has a price to
---                   prove it (Mc.Junk says what never goes)
+--                   prove it (Mc.Junk says what never goes); with /meio sellgear on also gear
+--                   Leveling BiS has no use for
 -- Nothing is ever bought or sold without a click. MeioQoL's restock buys at MERCHANT_SHOW: the
 -- lists are worked out after it, and again whenever the bags change.
 -- M.db.merchantButtons == false hides the strip.
@@ -132,40 +133,98 @@ function Mc.BuyAll()
 end
 
 ------------------------------------------------------------------------------ Selling
--- skill-ups need them even when they sell for less than a vendor pays
-local function MyMat(id)
+-- a known recipe using it still gives skill-ups to whoever knows it (rank unknown: it does)
+local function SkillUpMat(id, any)
+  local chars, me = R.Chars() or {}, R.Me()
   for _, rec in ipairs(R.UsedIn(id) or {}) do
-    if next(rec.known or {}) then return true end
+    local _, _, _, grey = C.Bands(rec)
+    for who in pairs(rec.known or {}) do
+      if any then return true end
+      local p = chars[who] and chars[who].profs and chars[who].profs[rec.prof or ""]
+      local rank = who == me and C.Rank(rec.prof or "") or (p and p.rank)
+      if not (grey and rank) or rank < grey then return true end
+    end
   end
 end
 
--- why a bag item may go to the vendor -> reason, or nil when it stays. Grey items and MeioBags'
--- junk list always go, its keep list never; anything else only when P.BestAction says Vendor and
--- the AH price says so too, never when it is gear, soulbound, a quest item, needed by the craft
--- queue, a material of a known recipe or on MeioQoL's restock list.
--- Gear never: Leveling BiS can't rate what you can't wear yet, so a green weapon for a few levels
--- on looked like vendor trash and was sold.
+-- gear a profession uses: crafting tools, mining picks, skinning knives (fishing poles by
+-- subclass)
+local TOOLS = { [2901] = true, [7005] = true, [12709] = true, [756] = true, [778] = true,
+  [1819] = true, [1893] = true, [1959] = true, [9465] = true, [20723] = true }
+for _, t in pairs(M.CraftTools or {}) do
+  for _, id in ipairs(t[2]) do TOOLS[id] = true end
+end
+local FISHING_POLE = 20
+
+-- why gear stays, or nil when Leveling BiS calls it of no use: you can't or don't wear it, or
+-- it is worse than what you wear. Gear you can wear only later stays (a green weapon a few
+-- levels on was sold as vendor trash), as does any it can't judge yet.
+local function GearKept(c, quality, subclassID)
+  if TOOLS[c.itemID] or subclassID == FISHING_POLE then return "a profession tool" end
+  if c.inSet then return "in a gear set" end
+  if (quality or 0) >= 4 then return "epic" end
+  local api = ForeverLevelingBiS_API
+  if not (api and api.GetVerdicts and api.GetGain) then return "needs Leveling BiS" end
+  local link = c.hyperlink or c.itemID
+  local ok, main, offs = pcall(api.GetVerdicts, link)
+  if not (ok and main) or main.loading then return "not rated yet" end
+  if main.unlock then return "wearable at " .. main.unlock end
+  if main.best then return "best in slot" end
+  for _, o in ipairs(offs or {}) do
+    if o.best then return "best in slot for " .. (o.label or "another spec") end
+  end
+  local okGain, gain, unsure = pcall(api.GetGain, link)
+  if not okGain or unsure then return "not rated yet" end
+  if gain and gain >= 0 then return "no worse than what you wear" end
+end
+
+-- /meio sellgear off (default): no gear, and no mat of any known recipe
+function Mc.SellsGear() return M.db and M.db.sellGear == true or false end
+M.toggles.sellGear = Mc.SellsGear
+M.commands.sellgear = function(rest)
+  if rest == "on" or rest == "off" then M.db.sellGear = rest == "on" or nil end
+  Mc.Refresh()
+  M.Print("Sell junk also sells gear you've no use for " .. M.OnOff(Mc.SellsGear()))
+end
+
+-- why a bag item goes to the vendor -> reason; or nil and, when its Best is Vendor, why it
+-- stays. Grey items and MeioBags' junk list always go, its keep list never; anything else only
+-- when P.BestAction says Vendor, never a quest item, needed by the craft queue, on MeioQoL's
+-- restock list or a mat a known recipe still gets skill-ups from. Not soulbound unless gear;
+-- gear only when Leveling BiS has no use for it (GearKept); not bound: the AH price must say
+-- so too.
 function Mc.Junk(c, queued)
   local id = c.itemID
   if not id or c.hasNoValue or c.isLocked then return nil end
-  local _, _, quality, _, _, _, _, _, _, _, vendor, classID = C_Item.GetItemInfo(id)
+  local _, _, quality, _, _, _, _, _, _, _, vendor, classID, subclassID = C_Item.GetItemInfo(id)
   if not (vendor and vendor > 0) then return nil end
   if c.quest or queued[id] then return nil end
   local bags = _G.MeioBags
   if bags and bags.IsKept and bags.IsKept(id) then return nil end
   if (quality or c.quality) == 0 then return "grey" end
   if bags and bags.IsJunk and bags.IsJunk(id) then return "on your MeioBags junk list" end
-  if classID == 2 or classID == 4 then return nil end
-  if c.isBound or MyMat(id) then return nil end
-  local restock = MeioQoLCharDB and MeioQoLCharDB.restock
-  if type(restock) == "table" and restock[id] then return nil end
-  local act = P.BestAction(id, false)
+  local gear = classID == 2 or classID == 4
+  if not Mc.SellsGear() and (gear or SkillUpMat(id, true)) then return nil end
+  if c.isBound and not gear then return nil end
+  local act = P.BestAction(id, c.isBound and true or false, c.hyperlink)
   if not (act and act.verb == "vendor") then return nil end
-  local s = act.sale or {}
-  -- no AH price, or one too thin to trust, isn't proof it's worth only its vendor price
-  if not s.ah or s.why.ah == "price unsure" then return nil end
-  if s.why.ah == "slow" and not (s.s and s.s.perDay) then return nil end
-  return act.reason or "vendor pays most"
+  local restock = MeioQoLCharDB and MeioQoLCharDB.restock
+  if type(restock) == "table" and restock[id] then return nil, "on your MeioQoL restock list" end
+  if SkillUpMat(id) then return nil, "skill-ups from a known recipe" end
+  if gear then
+    local kept = GearKept(c, quality or c.quality, subclassID)
+    if kept then return nil, kept end
+  end
+  if not c.isBound then
+    local s = act.sale or {}
+    -- no AH price, or one too thin to trust, isn't proof it's worth only its vendor price
+    if not s.ah or s.why.ah == "price unsure" then return nil, "no AH price to go by" end
+    if s.why.ah == "slow" and not (s.s and s.s.perDay) then
+      return nil, "no AH sales data to go by"
+    end
+  end
+  local why = act.reason or "vendor pays most"
+  return gear and (why .. ", no use to you") or why
 end
 
 local function Queued()
@@ -176,9 +235,10 @@ local function Queued()
   return q
 end
 
--- -> { { bag, slot, id, count, value, why } ... }, total value
+-- -> { { bag, slot, id, count, value, why } ... }, total value, { { id, count, why } ... }
+-- Best is Vendor but kept
 function Mc.SellList()
-  local list, total = {}, 0
+  local list, total, kept = {}, 0, {}
   local queued = Queued()
   for bag = 0, NUM_BAG_SLOTS or 4 do
     for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
@@ -187,18 +247,22 @@ function Mc.SellList()
         local q = C_Container.GetContainerItemQuestInfo
           and C_Container.GetContainerItemQuestInfo(bag, slot)
         c.quest = q and (q.isQuestItem or q.questID) and true or false
-        local why = Mc.Junk(c, queued)
+        local inSet = C_Container.GetContainerItemEquipmentSetInfo
+        c.inSet = inSet and inSet(bag, slot) == true
+        local why, keep = Mc.Junk(c, queued)
+        if keep then kept[#kept + 1] = { id = c.itemID, count = c.stackCount or 1, why = keep } end
         if why then
           local n = c.stackCount or 1
           local value = select(11, C_Item.GetItemInfo(c.itemID)) * n
           list[#list + 1] = { bag = bag, slot = slot, id = c.itemID, count = n, value = value,
-            why = why }
+            why = why,
+            link = c.hyperlink }
           total = total + value
         end
       end
     end
   end
-  return list, total
+  return list, total, kept
 end
 
 local selling
@@ -221,7 +285,10 @@ function Mc.SellAll()
       return
     end
     -- the bags may have changed since the list was made
-    if C_Container.GetContainerItemID(e.bag, e.slot) == e.id then
+    local c = C_Container.GetContainerItemInfo(e.bag, e.slot)
+    local inSet = C_Container.GetContainerItemEquipmentSetInfo
+    if c and c.itemID == e.id and c.hyperlink == e.link
+        and not (inSet and inSet(e.bag, e.slot) == true) then
       C_Container.UseContainerItem(e.bag, e.slot)
       sold, got = sold + 1, got + e.value
     end
@@ -286,7 +353,7 @@ local function BuyTooltip(tt)
 end
 
 local function SellTooltip(tt)
-  local list, total = Mc.SellList()
+  local list, total, kept = Mc.SellList()
   local shift = IsShiftKeyDown()
   tt:AddLine("Sell to this vendor")
   for _, e in ipairs(list) do
@@ -296,9 +363,21 @@ local function SellTooltip(tt)
   end
   Pair(tt, "Total", M.Money(total))
   if shift then
-    tt:AddLine(Dim("Grey items, and others whose Best is Vendor with an AH price to prove it."
-      .. " Never soulbound, quest items, queued or recipe mats, MeioQoL restock items or"
-      .. " upgrades."), 1, 1, 1, true)
+    if #kept > 0 then
+      tt:AddLine("Best is Vendor, kept")
+      for _, e in ipairs(kept) do
+        tt:AddLine(Dim("   " .. (e.count > 1 and (e.count .. " x ") or "") .. Name(e.id) .. ": "
+          .. e.why))
+      end
+    end
+    local rule = Mc.SellsGear() and "Grey items, and others whose Best is Vendor (with an AH "
+      .. "price to prove it unless soulbound). Gear only when Leveling BiS has no use for it, "
+      .. "never gear you can wear only later. Never quest items, queued mats, mats a known "
+      .. "recipe still gets skill-ups from or MeioQoL restock items."
+      or "Grey items, and others whose Best is Vendor with an AH price to prove it. Never "
+      .. "gear, soulbound, quest items, queued or recipe mats, MeioQoL restock items or "
+      .. "upgrades."
+    tt:AddLine(Dim(rule), 1, 1, 1, true)
     if #list > BUYBACK then
       tt:AddLine(Dim(("Only the last %d can be bought back"):format(BUYBACK)))
     end

@@ -648,9 +648,16 @@ end
 -- one of TSM's accounting CSVs for this realm ("csvSales", "csvBuys"), nil without TSM.
 -- TSM's realm key on Forever isn't GetRealmName() ("PvP" for "CAMWOW EU4 Realm 8 PvP"):
 -- that, else the only realm TSM keeps accounting for
+-- prefix found once per TSM db: the search walks every key of TSM's db, and the ledger asks
+-- for each item of a list
+local csvDb, csvPre
 function P.TSMCsv(key)
   local db = type(TradeSkillMasterDB) == "table" and TradeSkillMasterDB
   if not db then return nil end
+  if db == csvDb then
+    local csv = db[csvPre .. key]
+    return type(csv) == "string" and csv or nil
+  end
   local pre = "r@" .. GetRealmName() .. "@internalData@"
   if not db[pre .. "csvSales"] then
     local only
@@ -663,6 +670,7 @@ function P.TSMCsv(key)
     end
     if only then pre = "r@" .. only .. "@internalData@" end
   end
+  csvDb, csvPre = db, pre
   local csv = db[pre .. key]
   return type(csv) == "string" and csv or nil
 end

@@ -898,6 +898,8 @@ M.On("MODIFIER_STATE_CHANGED", function(_, key)
     or not M.toggles.tooltips() then
     return
   end
+  -- in a fight the tooltip's lines can be secret, and the tainted rebuild errors on them
+  if InCombatLockdown() then return end
   local owner = GameTooltip:GetOwner()
   if owner and owner.UpdateTooltip then return end
   local info = GameTooltip.GetPrimaryTooltipInfo and GameTooltip:GetPrimaryTooltipInfo()

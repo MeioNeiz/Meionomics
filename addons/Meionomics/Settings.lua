@@ -101,6 +101,11 @@ local function Register()
     .. "vendor pays most for, never gear) and Train queue recipes (what the queue hasn't "
     .. "learnt that this trainer teaches now). Nothing is bought, sold or trained without a "
     .. "click.")
+  local gear = Settings.RegisterAddOnSetting(category, "MEIONOMICS_SELL_GEAR", "sellGear", M.db,
+    Settings.VarType.Boolean, "Sell junk: old gear", false)
+  Settings.CreateCheckbox(category, gear, "Sell junk also takes gear a vendor pays most for "
+    .. "that Leveling BiS has no use for, and mats your recipes get no more skill-ups from. "
+    .. "Hover the button for the list first (/meio sellgear on||off).")
 
   Header("Auction house", "Scans, Sell tab prices and price history while the AH is open.")
   Toggle("AUTO_SCAN", db, "autoScan", nil, "AH scan on opening", "Scan every listing when you "

@@ -74,10 +74,12 @@ end
 -- key: itemID or variant (A.Key); unit: buyout each -> nil, or { why = "watch" | "vendor" |
 -- "market", profit (whole listing, after the AH cut), pct of resale, resale, basis ("market" |
 -- "region sales"), big }. Resale only where trusted: an untrusted watch deal shows no profit.
-function Sn.Judge(key, unit, qty)
+-- minProfit: instead of the setting (0 for a listing of unknown size)
+function Sn.Judge(key, unit, qty, minProfit)
   if not (key and unit and unit > 0) then return nil end
   qty = qty or 1
   local cfg = Cfg()
+  minProfit = minProfit or cfg.profit
   local base = A.Base(key)
   local max = cfg.watch[base]
   local watched = max and unit <= max
@@ -90,9 +92,9 @@ function Sn.Judge(key, unit, qty)
   local why
   if watched then
     why = "watch"
-  elseif flip and flip * qty >= cfg.profit then
+  elseif flip and flip * qty >= minProfit then
     why = "vendor"
-  elseif pct and pct <= cfg.pct and profit >= cfg.profit then
+  elseif pct and pct <= cfg.pct and profit >= minProfit then
     why = "market"
   end
   if not why then return nil end
@@ -366,7 +368,11 @@ function Sn.Running() return run ~= nil end
 
 function Sn.Stop()
   run = nil
-  B.state.busy = false
+  -- another view's search isn't ours to stop
+  if B.state.view == "snipe" then
+    B.state.queue, B.state.current, B.state.paused = {}, nil, false
+    B.state.busy = false
+  end
   if B.panel then B.Refresh() end
 end
 
@@ -382,18 +388,25 @@ local function Later(r)
   C_Timer.After(Cfg().wait, function() if run == r then Sweep() end end)
 end
 
+-- a browse result worth reading: its itemID and whether it's watched
+local function Pickable(r)
+  local key = r.itemKey
+  local id = key and key.itemID
+  if not (id and r.minPrice and r.minPrice > 0) or r.containsOwnerItem then return end
+  local watched = Cfg().watch[id] and true or false
+  if ((key.itemSuffix or 0) == 0 or watched) and Sn.Candidate(id, r.minPrice) then
+    return id, watched
+  end
+end
+
 local function Keys(results)
   local picks, have = {}, {}
   for _, r in ipairs(results) do
-    local key = r.itemKey
-    local plain = key and (key.itemSuffix or 0) == 0
-    local id = key and key.itemID
-    local watched = id and Cfg().watch[id]
-    if id and r.minPrice and r.minPrice > 0 and not r.containsOwnerItem and (plain or watched)
-      and Sn.Candidate(id, r.minPrice) then
+    local id, watched = Pickable(r)
+    if id then
       local market = P.Get(id, "market")
       local rank = watched and 0 or (market and r.minPrice / market or 1)
-      picks[#picks + 1] = { key = key, rank = rank }
+      picks[#picks + 1] = { key = r.itemKey, rank = rank }
       have[id] = true
     end
   end
@@ -404,23 +417,66 @@ local function Keys(results)
   end
   wipe(found)
   for i = 1, math.min(#picks, MAX_KEYS) do keys[#keys + 1] = picks[i].key end
+  for _, k in ipairs(keys) do run.reading[k.itemID] = true end
   return keys
 end
+
+-- each page's likely deals listed at once, from the cheapest's price alone (quantity and
+-- seller unknown, so no alarm and no buying) until its auctions are read. An item with
+-- last sweep's rows keeps those instead: they can be bought.
+local function Peek(results)
+  local rows = B.state.rows
+  for i = run.peeked + 1, #results do
+    local r = results[i]
+    local id = Pickable(r)
+    if id and not run.peek[id] then
+      run.peek[id] = true
+      if not run.had[id] then
+        local row = B.Row(r.itemKey, { buyoutAmount = r.minPrice, quantity = 1 })
+        row.peek, row.seller = true, Cc("dim", "not read yet")
+        rows[#rows + 1] = row
+      end
+    end
+  end
+  run.peeked = #results
+end
+
+local function Stale(r) return r.stale or r.peek end
+
+-- an item read: the rows from before it (last sweep's, its peek) give way to the fresh ones
+local function Read(id)
+  if not (run and id and run.reading and run.reading[id]) then return end
+  local fresh
+  for _, r in ipairs(B.state.rows) do
+    if r.itemID == id and not Stale(r) then fresh = true end
+  end
+  if not fresh then return end
+  run.reading[id] = nil
+  local keep = {}
+  for _, r in ipairs(B.state.rows) do
+    if r.itemID ~= id or not Stale(r) then keep[#keep + 1] = r end
+  end
+  if B.state.selected and not tContains(keep, B.state.selected) then B.state.selected = nil end
+  B.state.rows = keep
+  B.Refresh()
+end
+M.On("ITEM_SEARCH_RESULTS_UPDATED", function(_, key) Read(key and key.itemID) end)
+M.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, id) Read(id) end)
 
 local function OnBrowse()
   if not (run and run.phase == "browse") then return end
   run.heard = GetTime()
   local results = C_AuctionHouse.GetBrowseResults()
+  run.scanned = #results
+  Peek(results)
   if C_AuctionHouse.HasFullBrowseResults and not C_AuctionHouse.HasFullBrowseResults() then
-    run.scanned = #results
     C_AuctionHouse.RequestMoreBrowseResults()
-    if B.panel then B.Draw() end
+    if B.panel then B.Refresh() end
     return
   end
-  run.scanned = #results
   local keys = Keys(results)
   run.phase = "read"
-  B.SearchKeys(keys, "Sniper")
+  B.SearchKeys(keys, "Sniper", true)
   B.state.scanned = #results
 end
 M.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", OnBrowse)
@@ -436,7 +492,12 @@ function Sweep()
   end
   r.phase, r.scanned, r.heard = "browse", 0, GetTime()
   r.sweeps = r.sweeps + 1
+  r.peeked, r.peek, r.reading, r.had = 0, {}, {}, {}
   local st = B.state
+  for _, row in ipairs(st.rows) do
+    row.stale = true
+    r.had[row.itemID] = true
+  end
   st.busy, st.text = true, "Sniper"
   C_AuctionHouse.SendBrowseQuery({ searchString = "", filters = {}, itemClassFilters = {},
     sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } } })
@@ -462,6 +523,7 @@ function Sn.Start()
     AuctionHouseFrame:SetDisplayMode(B.MODE)
   end
   B.SetView("snipe")
+  B.state.rows, B.state.selected, B.state.offset = {}, nil, 0
   run = { sweeps = 0 }
   Sweep()
 end
@@ -471,16 +533,28 @@ local function RowKey(r) return r.link and A.Key(r.link) or r.itemID end
 
 -- the B rows of this sweep, judged; a buyable deal alarms (once per listing)
 local function Prepare(rows)
+  -- a sweep read: what it didn't read again (sold, dearer now, past MAX_KEYS) goes
+  local done = run and run.phase == "read" and not B.state.busy
+  if done then
+    local keep = {}
+    for _, r in ipairs(rows) do
+      if not Stale(r) then keep[#keep + 1] = r end
+    end
+    if B.state.selected and Stale(B.state.selected) then B.state.selected = nil end
+    B.state.rows, rows = keep, keep
+  end
   for _, r in ipairs(rows) do
     if r.mine then
       r.deal = nil
+    elseif r.peek then
+      if r.deal == nil then r.deal = Sn.Judge(RowKey(r), r.unit, 1, 0) or false end
     elseif r.deal == nil then
       r.deal = Check(RowKey(r), r.unit, r.qty, r.link) or false
     end
     local d = r.deal or nil
     r.profit, r.why, r.glow = d and d.profit, d and d.why, d and d.big
   end
-  if run and run.phase == "read" and not B.state.busy then Later(run) end
+  if done then Later(run) end
 end
 
 local WHY_COL = { watch = "Watch", vendor = "Vendor", market = "Market" }
@@ -488,6 +562,7 @@ local WHY_COL = { watch = "Watch", vendor = "Vendor", market = "Market" }
 local function Profit(r)
   if not r.profit then return Cc("dim", "-") end
   local text = r.profit > 0 and ("+" .. M.Money(r.profit)) or M.Money(r.profit)
+  if r.peek then return Cc("dim", text .. " ea") end
   return Cc(r.glow and "good" or "warn", text)
 end
 
@@ -591,12 +666,13 @@ B.VIEWS.snipe = {
     { key = "profit", title = "Profit", width = 96, right = true, desc = true,
       tip = "What the whole auction makes, resold at market or region sales (the lower) "
         .. "after the 5% cut, or vendored",
-      more = "Green: a big deal (/meio snipe big).", text = Profit },
+      more = "Green: a big deal (/meio snipe big). Grey, \"ea\": for one, on a row not read "
+        .. "yet (its quantity comes when read).", text = Profit },
     { key = "why", title = "Why", width = 60, tip = "Watch: under your max price (/meio snipe "
       .. "add). Vendor: a vendor pays more. Market: far under market and region sales.",
       text = function(r) return WHY_COL[r.why] or Cc("dim", "-") end },
     { key = "qty", title = "Qty", width = 40, right = true, tip = "How many in the auction",
-      text = function(r) return r.qty end },
+      text = function(r) return r.peek and Cc("dim", "?") or r.qty end },
     { key = "seller", title = "Seller", width = 96, tip = B.SELLER_TIP,
       text = function(r) return r.mine and Cc("accent", r.seller) or r.seller end },
   },
@@ -612,7 +688,9 @@ B.VIEWS.snipe = {
   end,
   reading = function()
     if run and run.phase == "browse" then
-      return ("Sweeping the AH... %d items"):format(run.scanned or 0)
+      local n = 0
+      for _ in pairs(run.peek) do n = n + 1 end
+      return ("Sweeping the AH... %d items, %d look cheap"):format(run.scanned or 0, n)
     end
     return ("Reading item %d of %d"):format(B.state.read, B.state.items)
   end,
@@ -633,7 +711,12 @@ B.VIEWS.snipe = {
   hidden = function(n)
     return ("No deals among these %d auctions. It keeps sweeping."):format(n)
   end,
-  action = B.VIEWS.items.action,
+  action = setmetatable({ help = function(r)
+    if r and r.peek then
+      return { BUYOUT or "Buyout", "Not read yet: its auctions show once the sweep reads it" }
+    end
+    return B.VIEWS.items.action.help(r)
+  end }, { __index = B.VIEWS.items.action }),
 }
 
 table.insert(B.onBuild, function(f)
